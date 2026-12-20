@@ -219,7 +219,7 @@ void flaner_print(void)
     p = append_dec(pkg_buf, sizeof(pkg_buf), p, lpkg_installed_count());
     p = append_str(pkg_buf, sizeof(pkg_buf), p, " (lpkg) / ");
     p = append_dec(pkg_buf, sizeof(pkg_buf), p, lpkg_repo_count());
-    append_str(pkg_buf, sizeof(pkg_buf), p, " avail");
+    append_str(pkg_buf, sizeof(pkg_buf), p, " repo");
 
     /* Telemetry rows 0..13 (rows 1 and 12 are separators). */
     const char *labels[14] = {
@@ -229,8 +229,8 @@ void flaner_print(void)
     };
     const char *values[14] = {
         "user@lunarpsd", "-------------",
-        "LunarPSD 0.6.0 (Plain Standing Distro)",
-        "Vezer 0.6.0-vezer x86_64",
+        "LunarPSD 0.6.1 (Plain Standing Distro)",
+        "Vezer 0.6.1-vezer x86_64",
         uptime_buf, "lunar-sh (built-in)", "edit (modal framebuffer)",
         fs_buf, res_buf, cpu_buf, mem_buf, heap_buf, pkg_buf,
         "-------------",

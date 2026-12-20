@@ -526,7 +526,66 @@ static void exec_path_with_args(const char *path, const char *rest)
         return;
     }
 
-    int code = user_exec(node, path, argv, argc);
+    int code;
+    /* Shebang: "#!/lib/lunarbox.elf <applet>" packages are tiny
+     * stubs over the shared multicall ELF. */
+    if (node->size >= 2 && node->data[0] == '#' && node->data[1] == '!') {
+        char interp[96];
+        char iarg[48];
+        uint64_t i = 2;
+        uint32_t n = 0;
+        while (i < node->size && (node->data[i] == ' ' || node->data[i] == '\t'))
+            i++;
+        while (i < node->size && node->data[i] != ' ' && node->data[i] != '\t' &&
+               node->data[i] != '\n' && n < sizeof(interp) - 1)
+            interp[n++] = (char)node->data[i++];
+        interp[n] = '\0';
+        while (i < node->size && (node->data[i] == ' ' || node->data[i] == '\t'))
+            i++;
+        n = 0;
+        while (i < node->size && node->data[i] != '\n' && n < sizeof(iarg) - 1)
+            iarg[n++] = (char)node->data[i++];
+        while (n > 0 && (iarg[n - 1] == ' ' || iarg[n - 1] == '\t'))
+            n--;
+        iarg[n] = '\0';
+
+        if (interp[0] == '\0') {
+            shell_println("exec: empty shebang interpreter");
+            return;
+        }
+        struct ramfs_node *target = ramfs_resolve(shell_cwd(), interp);
+        if (!target || ramfs_is_dir(target)) {
+            fs_error("exec", interp, RAMFS_ENOENT);
+            return;
+        }
+        if (target->size >= 2 && target->data[0] == '#' && target->data[1] == '!') {
+            shell_println("exec: nested shebang not supported");
+            return;
+        }
+
+        static char sb_storage[10][64];
+        char *sb_argv[10];
+        int sb_argc = 0;
+        sb_argv[sb_argc++] = interp;
+        if (iarg[0]) {
+            uint32_t m = 0;
+            while (iarg[m] && m < sizeof(sb_storage[0]) - 1) {
+                sb_storage[0][m] = iarg[m];
+                m++;
+            }
+            sb_storage[0][m] = '\0';
+            sb_argv[sb_argc++] = sb_storage[0];
+        }
+        /* Stub convention: the applet id is followed by the real
+         * arguments (the script path itself is not passed, since
+         * the interpreter is the shared multicall ELF). */
+        for (int a = 0; a < argc && sb_argc < 10; a++)
+            sb_argv[sb_argc++] = argv[a];
+
+        code = user_exec(target, interp, &sb_argv[1], sb_argc - 1);
+    } else {
+        code = user_exec(node, path, argv, argc);
+    }
     shell_print("process exited with code ");
     shell_print_dec((uint64_t)code);
     shell_println("");
@@ -619,7 +678,7 @@ void commands_execute(const char *line)
     } else if (strcmp(cmd, "clear") == 0) {
         shell_clear();
     } else if (strcmp(cmd, "uname") == 0) {
-        shell_println("Vezer 0.6.0-vezer x86_64");
+        shell_println("Vezer 0.6.1-vezer x86_64");
     } else if (strcmp(cmd, "cpuinfo") == 0) {
         print_cpuinfo();
     } else if (strcmp(cmd, "meminfo") == 0) {

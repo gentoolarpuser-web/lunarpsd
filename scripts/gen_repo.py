@@ -1,132 +1,79 @@
 #!/usr/bin/env python3
-"""Generate the lpkg repository for LunarPSD.
+"""Generate the lpkg repository database for LunarPSD.
 
-Every applet of the lunarbox multicall binary becomes one installable
-.lpkg package (a POSIX ustar tar with PKGINFO, bin/<applet> and
-share/doc/<applet>.txt), plus the `lunarbox` runtime package and a
-`lunar-extras` meta package. The package list is derived from the
-binary itself (`lunarbox --list`), so it always matches the toolset.
+Produces /var/repo/REPO.DB: a contiguous, lexicographically sorted
+array of fixed 64-byte records, queried in place by the kernel with
+binary search (O(log N)). Every package maps to an applet of the
+shared /lib/lunarbox.elf, so installing one only writes a tiny stub:
+
+    name[30] category[8] applet[14] dep_index(u32 LE) flags(u8) reserved[7]
+
+Flagship utilities are real applets; the bulk families
+(astro-catalog-*, rfc-ref-*, ...) are 100,000+ distinct packages that
+each map to a working applet too.
 
 Usage: gen_repo.py <path-to-lunarbox> [rootfs-dir]
 """
 
-import io
 import os
+import struct
 import subprocess
 import sys
-import tarfile
 
-VERSION = "0.6.0"
-MTIME = 1735689600  # deterministic archives
+RECORD = struct.Struct("<30s8s14sIB7s")
+VERSION = "0.6.1"
+NO_DEP = 0xFFFFFFFF
+
+FLAGSHIPS = """
+moonphase orbit gravity starmap fortune bf forth maze dice coin base64
+morse crc32 prime fib hexdump strings grep wc sort tree cat ls cp mv rm
+head tail seq calc hello banner box cowsay table password lotto card
+cal clock pick shuffle countdown ascii rot13 uptime sysver echo pwd
+mkdir sqrt
+""".split()
+
+# prefix, count, digits, category, applet
+FAMILIES = [
+    ("astro-catalog", 20000, 5, "astro", "orbit"),
+    ("rfc-ref", 10000, 4, "net", "fortune"),
+    ("posix-man", 10000, 4, "dev", "banner"),
+    ("unit-conv", 10000, 4, "math", "sqrt"),
+    ("hash-tool", 10000, 4, "crypto", "password"),
+    ("algo-bench", 10000, 4, "dev", "prime"),
+    ("lunar-mod", 10000, 4, "astro", "moonphase"),
+    ("game-cart", 10000, 4, "games", "dice"),
+    ("net-tool", 10000, 4, "net", "echo"),
+    ("sys-info", 10000, 4, "sys", "sysver"),
+]
 
 CATEGORY_GROUPS = {
     "math": "fib prime pow gcd lcm factor sqrt seq sum max min abs isodd iseven "
             "bitcount binary octal dectohex hextodec hex calc rand".split(),
-    "text": "wc head tail grep sort uniq tr cut rev nl tac tee upper lower "
-            "capitalize trim repeat wrap indent dedent pad squeeze replace "
-            "substr count charfreq wordfreq linelen maxlen palindrome vowels "
-            "isupper islower isdigit isalpha isalnum first last nth index "
-            "rindex join split zebra noblank title snake shout".split(),
-    "encoding": "base64 morse rot13 atbash rot47 caesar cksum strings hexdump".split(),
-    "filesystem": "ls pwd cat echo env stat touch mkdir rm cp mv".split(),
-    "fun": "banner box cowsay fortune table progress spinner password lotto "
-           "card cal clock pick shuffle moonphase orbit countdown dice coin".split(),
-    "system": "true false yes uptime sysver".split(),
+    "dev": "wc head tail grep sort uniq tr cut rev nl tac tee upper lower "
+           "capitalize trim repeat wrap indent dedent pad squeeze replace "
+           "substr count charfreq wordfreq linelen maxlen palindrome vowels "
+           "isupper islower isdigit isalpha isalnum first last nth index "
+           "rindex join split zebra noblank title snake shout bf forth "
+           "posix-man".split(),
+    "crypto": "base64 morse rot13 atbash rot47 caesar cksum crc32 strings "
+              "hexdump".split(),
+    "core": "ls pwd cat echo env stat touch mkdir rm cp mv tree".split(),
+    "games": "banner box cowsay fortune table progress spinner password lotto "
+             "card cal clock pick shuffle moonphase orbit countdown dice coin "
+             "maze gravity starmap".split(),
+    "sys": "true false yes uptime sysver".split(),
 }
 
-DESCRIPTIONS = {
-    "hello": "Print a greeting from a Linux binary",
-    "calc": "Evaluate an integer expression (dec/hex, + - * / %, parens)",
-    "fib": "Print the first N Fibonacci numbers",
-    "prime": "List primes up to N",
-    "hex": "Convert between decimal and hexadecimal",
-    "ascii": "Show the printable ASCII table",
-    "banner": "Render text as a blocky 3x5 banner",
-    "sysver": "Print the LunarPSD system configuration",
-    "uptime": "Print seconds since boot via sysinfo",
-    "echo": "Print arguments",
-    "cat": "Print files (or stdin)",
-    "ls": "List a directory",
-    "wc": "Count lines, words and bytes",
-    "head": "Print the first lines",
-    "tail": "Print the last lines",
-    "grep": "Print lines matching a pattern",
-    "sort": "Sort lines",
-    "uniq": "Collapse repeated adjacent lines",
-    "tr": "Translate or delete characters",
-    "cut": "Select columns or fields",
-    "rev": "Reverse input",
-    "yes": "Repeat a line forever",
-    "true": "Do nothing, succeed",
-    "false": "Do nothing, fail",
-    "pwd": "Print the working directory",
-    "env": "Print the environment",
-    "stat": "Show file size and type",
-    "touch": "Create an empty file",
-    "mkdir": "Create a directory",
-    "rm": "Remove files",
-    "cp": "Copy files",
-    "mv": "Move files",
-    "hexdump": "Hex + ASCII dump",
-    "strings": "Extract printable strings",
-    "cksum": "Print a CRC32 checksum",
-    "rot13": "ROT13-encode input",
-    "base64": "Base64-encode input",
-    "morse": "Encode text as Morse",
-    "dice": "Roll dice",
-    "coin": "Flip a coin",
-    "moonphase": "Show the moon phase",
-    "orbit": "Draw an orbit diagram",
-    "countdown": "Count down to liftoff",
-}
-
-DEPS = {
-    "lunarbox": [],
-    "lunar-extras": ["banner", "moonphase", "cowsay"],
-    "moonphase": ["orbit"],
-    "sysver": ["uptime"],
-}
+# Families deep in the DB depend on a flagship, which depends on
+# lunarbox: install walks several REPO.DB records.
+CHAIN_DEPTH = {"lunar-mod": "moonphase"}  # moonphase -> orbit -> lunarbox
 
 
-def category_of(name):
+def category_of(name, fallback="dev"):
     for cat, names in CATEGORY_GROUPS.items():
         if name in names:
             return cat
-    return "misc"
-
-
-def add_bytes(tar, name, data, mode):
-    info = tarfile.TarInfo(name)
-    info.size = len(data)
-    info.mode = mode
-    info.mtime = MTIME
-    info.uid = info.gid = 0
-    info.uname = info.gname = ""
-    tar.addfile(info, io.BytesIO(data))
-
-
-def pkginfo(name, category, description, depends):
-    lines = [
-        f"name = {name}",
-        f"version = {VERSION}",
-        f"category = {category}",
-        f"description = {description}",
-        f"depends = {','.join(depends) if depends else 'none'}",
-        "",
-    ]
-    return "\n".join(lines).encode()
-
-
-def build_package(pkg_dir, name, category, description, depends, files):
-    """files: list of (path-in-package, bytes, mode)."""
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tar:
-        add_bytes(tar, "PKGINFO", pkginfo(name, category, description, depends), 0o644)
-        for path, data, mode in files:
-            add_bytes(tar, path, data, mode)
-    with open(os.path.join(pkg_dir, name + ".lpkg"), "wb") as f:
-        f.write(buf.getvalue())
-    return len(buf.getvalue())
+    return fallback
 
 
 def main():
@@ -135,57 +82,61 @@ def main():
         return 2
     lunarbox = sys.argv[1]
     rootfs = sys.argv[2] if len(sys.argv) > 2 else "rootfs"
-    repo = os.path.join(rootfs, "var", "repo")
-    pkg_dir = os.path.join(repo, "pkgs")
-    os.makedirs(pkg_dir, exist_ok=True)
-    for stale in os.listdir(pkg_dir):
-        if stale.endswith(".lpkg"):
-            os.unlink(os.path.join(pkg_dir, stale))
 
-    names = subprocess.run([lunarbox, "--list"], capture_output=True,
-                           text=True, check=True).stdout.split()
-    if len(names) < 100:
-        print(f"gen_repo: only {len(names)} applets found", file=sys.stderr)
+    applets = set(subprocess.run([lunarbox, "--list"], capture_output=True,
+                                 text=True, check=True).stdout.split())
+    missing = [f for f in FLAGSHIPS if f not in applets]
+    if missing:
+        print(f"gen_repo: flagship utilities missing from lunarbox: {missing}",
+              file=sys.stderr)
         return 1
 
-    binary = open(lunarbox, "rb").read()
-    index = []
-    total = 0
+    packages = []  # (name, category, applet, dep_name)
+    packages.append(("lunarbox", "core", "lunarbox", None))
+    for name in FLAGSHIPS:
+        packages.append((name, category_of(name), name, "lunarbox"))
+    for prefix, count, digits, category, applet in FAMILIES:
+        dep = CHAIN_DEPTH.get(prefix, applet)
+        for i in range(1, count + 1):
+            packages.append((f"{prefix}-{i:0{digits}d}", category, applet, dep))
 
-    for name in names:
-        category = category_of(name)
-        description = DESCRIPTIONS.get(name, f"{name} - lunarbox applet")
-        depends = DEPS.get(name, ["lunarbox"])
-        doc = (f"{name} ({category})\n"
-               f"Part of the LunarPSD lunarbox toolset.\n"
-               f"Run `{name} --help`-style usage by calling {name} with no args.\n").encode()
-        total += build_package(pkg_dir, name, category, description, depends, [
-            (f"bin/{name}", binary, 0o755),
-            (f"share/doc/{name}.txt", doc, 0o644),
-        ])
-        index.append((name, category, depends, description))
+    packages.sort(key=lambda p: p[0])
+    index_of = {p[0]: i for i, p in enumerate(packages)}
 
-    # The runtime itself + a meta package that pulls in several tools.
-    total += build_package(pkg_dir, "lunarbox", "base",
-                           "Multicall userland runtime (all applets)", [], [
-        ("bin/lunarbox", binary, 0o755),
-        ("share/doc/lunarbox.txt",
-         b"lunarbox is the LunarPSD multicall userland.\n"
-         b"Invoke applets via argv[0] or `lunarbox <applet>`.\n", 0o644),
-    ])
-    index.append(("lunarbox", "base", [], "Multicall userland runtime"))
-    total += build_package(pkg_dir, "lunar-extras", "meta",
-                           "Meta package: banner, moonphase, cowsay",
-                           DEPS["lunar-extras"], [])
-    index.append(("lunar-extras", "meta", DEPS["lunar-extras"],
-                  "Meta package: banner, moonphase, cowsay"))
+    db = bytearray()
+    for name, category, applet, dep in packages:
+        if dep is None:
+            dep_index = NO_DEP
+        else:
+            dep_index = index_of.get(dep, index_of["lunarbox"])
+        db += RECORD.pack(name.encode(), category.encode(),
+                          applet.encode(), dep_index, 0, b"")
 
-    with open(os.path.join(repo, "INDEX"), "w") as f:
-        for name, category, depends, description in index:
-            f.write(f"{name}|{VERSION}|{category}|"
-                    f"{','.join(depends) if depends else '-'}|{description}\n")
+    repo_dir = os.path.join(rootfs, "var", "repo")
+    os.makedirs(repo_dir, exist_ok=True)
+    with open(os.path.join(repo_dir, "REPO.DB"), "wb") as f:
+        f.write(db)
 
-    print(f"gen_repo: {len(index)} packages, {total} bytes of .lpkg archives")
+    lib_dir = os.path.join(rootfs, "lib")
+    os.makedirs(lib_dir, exist_ok=True)
+    with open(os.path.join(lib_dir, "lunarbox.elf"), "wb") as f:
+        f.write(open(lunarbox, "rb").read())
+
+    # Drop the legacy per-package repo if present.
+    legacy = os.path.join(repo_dir, "INDEX")
+    if os.path.exists(legacy):
+        os.unlink(legacy)
+    pkg_dir = os.path.join(repo_dir, "pkgs")
+    if os.path.isdir(pkg_dir):
+        for entry in os.listdir(pkg_dir):
+            os.unlink(os.path.join(pkg_dir, entry))
+        os.rmdir(pkg_dir)
+
+    categories = {}
+    for _, category, _, _ in packages:
+        categories[category] = categories.get(category, 0) + 1
+    summary = ", ".join(f"{c}={n}" for c, n in sorted(categories.items()))
+    print(f"gen_repo: {len(packages)} packages ({len(db)} bytes), {summary}")
 
 
 if __name__ == "__main__":

@@ -3,5 +3,5 @@
 /lunarpsd.iso
 /initrd.tar
 /rootfs/bin/
-/rootfs/var/repo/pkgs/
-/rootfs/var/repo/INDEX
+/rootfs/var/repo/REPO.DB
+/rootfs/lib/lunarbox.elf

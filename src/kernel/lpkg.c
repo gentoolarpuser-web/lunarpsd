@@ -2,25 +2,37 @@
 #include "shell.h"
 #include "string.h"
 #include "../fs/ramfs.h"
-#include "../fs/tar.h"
 
-#define INDEX_PATH "/var/repo/INDEX"
-#define REPO_DIR "/var/repo/pkgs"
+#define REPO_DB_PATH "/var/repo/REPO.DB"
 #define DB_DIR "/var/db/lpkg"
 #define DB_FILE "/var/db/lpkg/installed.db"
 #define MANIFEST_DIR "/var/db/lpkg/files"
+#define SHARED_ELF "/lib/lunarbox.elf"
+#define RECORD_SIZE 64u
 #define MAX_DEPTH 8
+#define NO_DEP 0xFFFFFFFFu
+#define LIST_PAGE 25u
+#define VERSION "0.6.1"
 
-struct repo_pkg {
-    char name[64];
-    char version[16];
-    char category[24];
-    char depends[128];
-    char description[96];
+/* Fixed 64-byte REPO.DB record; the DB is sorted by name. */
+struct repo_record {
+    char name[30];
+    char category[8];
+    char applet[14];
+    uint32_t dep_index;
+    uint8_t flags;
+    uint8_t reserved[7];
+} __attribute__((packed));
+
+/* The 8 essential packages pre-installed at boot. */
+static const char *const base_packages[] = {
+    "ls", "cat", "echo", "pwd", "mkdir", "rm", "cp", "mv",
 };
 
-static char index_buf[32768];
-static int index_len = -1;
+static struct ramfs_node *repo_node;
+static uint64_t repo_count;
+
+/* --- ramfs helpers -------------------------------------------------- */
 
 static int read_ramfs_file(const char *path, char *buf, int max)
 {
@@ -47,113 +59,85 @@ static int write_ramfs_file(const char *path, const void *data, uint64_t len)
     return ramfs_write(ramfs_root(), path, data, len);
 }
 
-static int load_index(void)
+/* --- repository (queried in place, no copy) -------------------------- */
+
+static int load_repo(void)
 {
-    if (index_len >= 0)
-        return index_len;
-    index_len = read_ramfs_file(INDEX_PATH, index_buf, sizeof(index_buf));
-    if (index_len < 0)
-        index_len = 0;
-    return index_len;
-}
-
-/* Parse one INDEX line: name|version|category|depends|description */
-static int parse_index_line(const char *line, struct repo_pkg *pkg)
-{
-    const char *fields[5];
-    int n = 0;
-    const char *p = line;
-    fields[n++] = p;
-    while (*p && n < 5) {
-        if (*p == '|')
-            fields[n++] = p + 1;
-        p++;
-    }
-    if (n < 5)
-        return -1;
-
-    struct { char *dst; size_t size; } dest[5] = {
-        {pkg->name, sizeof(pkg->name)},
-        {pkg->version, sizeof(pkg->version)},
-        {pkg->category, sizeof(pkg->category)},
-        {pkg->depends, sizeof(pkg->depends)},
-        {pkg->description, sizeof(pkg->description)},
-    };
-    for (int i = 0; i < 5; i++) {
-        const char *start = fields[i];
-        const char *end = start;
-        if (i < 4) {
-            while (*end && *end != '|')
-                end++;
-        } else {
-            while (*end && *end != '\n')
-                end++;
-        }
-        size_t len = (size_t)(end - start);
-        if (len > dest[i].size - 1)
-            len = dest[i].size - 1;
-        memcpy(dest[i].dst, start, len);
-        dest[i].dst[len] = '\0';
-    }
-    return 0;
-}
-
-typedef int (*index_cb)(const struct repo_pkg *pkg, void *ctx);
-
-static int index_foreach(index_cb cb, void *ctx)
-{
-    if (load_index() == 0)
-        return 0;
-    int seen = 0;
-    char *p = index_buf;
-    while (*p) {
-        char *end = p;
-        while (*end && *end != '\n')
-            end++;
-        char saved = *end;
-        *end = '\0';
-        struct repo_pkg pkg;
-        if (parse_index_line(p, &pkg) == 0) {
-            seen++;
-            if (cb(&pkg, ctx) != 0) {
-                *end = saved; /* never leave the line terminator clobbered */
-                return seen;
-            }
-        }
-        *end = saved;
-        p = (*end) ? end + 1 : end;
-    }
-    return seen;
-}
-
-struct find_ctx {
-    const char *name;
-    struct repo_pkg *out;
-    int found;
-};
-
-static int find_pkg_cb(const struct repo_pkg *pkg, void *ctx)
-{
-    struct find_ctx *fc = ctx;
-    if (strcmp(pkg->name, fc->name) == 0) {
-        *fc->out = *pkg;
-        fc->found = 1;
+    if (repo_node)
         return 1;
+    struct ramfs_node *node = ramfs_resolve(ramfs_root(), REPO_DB_PATH);
+    if (!node || !ramfs_is_file(node) || node->size < RECORD_SIZE)
+        return 0;
+    repo_node = node;
+    repo_count = node->size / RECORD_SIZE;
+    return 1;
+}
+
+static const struct repo_record *record_at(uint64_t index)
+{
+    return (const struct repo_record *)(repo_node->data + index * RECORD_SIZE);
+}
+
+/* Bounded compare of a record's fixed-size name field with a C string. */
+static int record_name_cmp(const struct repo_record *r, const char *name)
+{
+    for (uint32_t i = 0; i < sizeof(r->name); i++) {
+        unsigned char a = (unsigned char)r->name[i];
+        unsigned char b = (unsigned char)name[i];
+        if (a != b)
+            return a < b ? -1 : 1;
+        if (a == '\0')
+            return 0;
+    }
+    return name[sizeof(r->name)] ? -1 : 0;
+}
+
+static void record_name(const struct repo_record *r, char *out, size_t size)
+{
+    size_t i = 0;
+    while (i < sizeof(r->name) && r->name[i] && i + 1 < size) {
+        out[i] = r->name[i];
+        i++;
+    }
+    out[i] = '\0';
+}
+
+static void record_field(const char *src, size_t src_len, char *out, size_t size)
+{
+    size_t i = 0;
+    while (i < src_len && src[i] && i + 1 < size) {
+        out[i] = src[i];
+        i++;
+    }
+    out[i] = '\0';
+}
+
+/* O(log N) binary search over the sorted records. */
+static int repo_find(const char *name, uint32_t *index_out)
+{
+    if (!load_repo())
+        return 0;
+    uint64_t lo = 0, hi = repo_count;
+    while (lo < hi) {
+        uint64_t mid = lo + (hi - lo) / 2;
+        int cmp = record_name_cmp(record_at(mid), name);
+        if (cmp == 0) {
+            *index_out = (uint32_t)mid;
+            return 1;
+        }
+        if (cmp < 0)
+            lo = mid + 1;
+        else
+            hi = mid;
     }
     return 0;
 }
 
-static int find_pkg(const char *name, struct repo_pkg *out)
-{
-    memset(out, 0, sizeof(*out));
-    struct find_ctx fc = {name, out, 0};
-    index_foreach(find_pkg_cb, &fc);
-    return fc.found;
-}
+/* --- installed database (small text file) ---------------------------- */
 
 static int installed_contains(const char *name)
 {
-    static char db[4096];
+    static char db[2048];
     int len = read_ramfs_file(DB_FILE, db, sizeof(db));
     size_t name_len = strlen(name);
     int pos = 0;
@@ -169,11 +153,11 @@ static int installed_contains(const char *name)
     return 0;
 }
 
-static int append_or_replace_db(const char *name, const char *version,
-                                const char *category, int remove)
+static int db_update(const char *name, const char *version,
+                     const char *category, int remove)
 {
-    static char db[4096];
-    static char out[4096];
+    static char db[2048];
+    static char out[2048];
     int len = read_ramfs_file(DB_FILE, db, sizeof(db));
     if (len < 0)
         len = 0;
@@ -197,7 +181,7 @@ static int append_or_replace_db(const char *name, const char *version,
     if (!remove) {
         size_t vlen = strlen(version), clen = strlen(category);
         if (out_len + (int)(name_len + vlen + clen) + 4 < (int)sizeof(out)) {
-            int w = out_len; /* append after the surviving entries */
+            int w = out_len;
             memcpy(out + w, name, name_len); w += (int)name_len;
             out[w++] = '|';
             memcpy(out + w, version, vlen); w += (int)vlen;
@@ -207,23 +191,7 @@ static int append_or_replace_db(const char *name, const char *version,
             out_len = w;
         }
     }
-    if (write_ramfs_file(DB_FILE, out, (uint64_t)out_len) != RAMFS_OK)
-        return -1;
-    return 0;
-}
-
-static int strncmp_ci(const char *a, const char *b, size_t n)
-{
-    for (size_t i = 0; i < n; i++) {
-        char x = a[i], y = b[i];
-        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
-        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
-        if (x != y)
-            return (unsigned char)x - (unsigned char)y;
-        if (!y)
-            return 0; /* needle exhausted: prefix match */
-    }
-    return 0;
+    return write_ramfs_file(DB_FILE, out, (uint64_t)out_len) == RAMFS_OK ? 0 : -1;
 }
 
 static void manifest_path(const char *name, char *buf, size_t size)
@@ -240,44 +208,28 @@ static void manifest_path(const char *name, char *buf, size_t size)
     buf[pos] = '\0';
 }
 
-struct extract_ctx {
-    char manifest[3072];
-    uint32_t manifest_len;
-    uint32_t files;
-};
+/* --- install / remove ------------------------------------------------ */
 
-static int extract_entry(const struct tar_entry *entry, void *ctx)
+static int write_stub(const char *name, const char *applet)
 {
-    struct extract_ctx *ex = ctx;
-    if (strcmp(entry->path, "PKGINFO") == 0)
-        return 0;
-    if (entry->type == '5') {
-        ramfs_mkdir_p(ramfs_root(), entry->path);
-        return 0;
-    }
-    if (entry->type != '0' && entry->type != '\0')
-        return 0;
+    char stub[64];
+    size_t pos = 0;
+    const char *prefix = "#!" SHARED_ELF " ";
+    while (*prefix && pos + 1 < sizeof(stub))
+        stub[pos++] = *prefix++;
+    for (const char *s = applet; *s && pos + 1 < sizeof(stub); s++)
+        stub[pos++] = *s;
+    stub[pos++] = '\n';
 
-    char abs[256];
-    size_t len = strlen(entry->path);
-    if (len + 2 >= sizeof(abs))
-        return 0;
-    abs[0] = '/';
-    memcpy(abs + 1, entry->path, len + 1);
-
-    if (write_ramfs_file(abs, entry->data, entry->size) != RAMFS_OK) {
-        shell_print("lpkg: out of memory writing ");
-        shell_println(abs);
-        return 0;
-    }
-    ex->files++;
-    size_t alen = strlen(abs);
-    if (ex->manifest_len + alen + 2 < sizeof(ex->manifest)) {
-        memcpy(ex->manifest + ex->manifest_len, abs, alen);
-        ex->manifest_len += (uint32_t)alen;
-        ex->manifest[ex->manifest_len++] = '\n';
-    }
-    return 0;
+    char binpath[96];
+    size_t b = 0;
+    const char *bin = "/bin/";
+    while (*bin && b + 1 < sizeof(binpath))
+        binpath[b++] = *bin++;
+    for (const char *s = name; *s && b + 1 < sizeof(binpath); s++)
+        binpath[b++] = *s;
+    binpath[b] = '\0';
+    return write_ramfs_file(binpath, stub, pos);
 }
 
 static int install_one(const char *name, int depth)
@@ -286,12 +238,13 @@ static int install_one(const char *name, int depth)
         shell_println("lpkg: dependency too deep (cycle?)");
         return -1;
     }
-    struct repo_pkg pkg;
-    if (!find_pkg(name, &pkg)) {
+    uint32_t index;
+    if (!repo_find(name, &index)) {
         shell_print("lpkg: package not found: ");
         shell_println(name);
         return -1;
     }
+    const struct repo_record *r = record_at(index);
     if (installed_contains(name)) {
         shell_print("lpkg: ");
         shell_print(name);
@@ -299,69 +252,43 @@ static int install_one(const char *name, int depth)
         return 0;
     }
 
-    /* Dependencies first. */
-    if (pkg.depends[0] && strcmp(pkg.depends, "-") != 0 &&
-        strcmp(pkg.depends, "none") != 0) {
-        char deps[128];
-        memcpy(deps, pkg.depends, sizeof(deps));
-        char *p = deps;
-        while (*p) {
-            char *end = p;
-            while (*end && *end != ',')
-                end++;
-            char saved = *end;
-            *end = '\0';
-            if (*p) {
-                shell_print("lpkg: resolving dependency ");
-                shell_println(p);
-                if (install_one(p, depth + 1) < 0) {
-                    *end = saved;
-                    return -1;
-                }
-            }
-            *end = saved;
-            p = saved ? end + 1 : end;
-        }
+    if (r->dep_index != NO_DEP && r->dep_index < repo_count) {
+        char dep[40];
+        record_name(record_at(r->dep_index), dep, sizeof(dep));
+        shell_print("lpkg: resolving dependency ");
+        shell_println(dep);
+        if (install_one(dep, depth + 1) < 0)
+            return -1;
     }
 
-    /* Locate the .lpkg archive in ramfs. */
-    char path[160];
-    size_t pos = 0;
-    const char *dir = REPO_DIR "/";
-    while (*dir && pos + 1 < sizeof(path))
-        path[pos++] = *dir++;
-    for (const char *s = name; *s && pos + 1 < sizeof(path); s++)
-        path[pos++] = *s;
-    const char *suffix = ".lpkg";
-    while (*suffix && pos + 1 < sizeof(path))
-        path[pos++] = *suffix++;
-    path[pos] = '\0';
+    char applet[16];
+    char category[12];
+    record_field(r->applet, sizeof(r->applet), applet, sizeof(applet));
+    record_field(r->category, sizeof(r->category), category, sizeof(category));
 
-    struct ramfs_node *archive = ramfs_resolve(ramfs_root(), path);
-    if (!archive || !ramfs_is_file(archive)) {
-        shell_print("lpkg: archive missing: ");
-        shell_println(path);
-        return -1;
-    }
-
-    struct extract_ctx ex;
-    memset(&ex, 0, sizeof(ex));
-    if (tar_scan(archive->data, archive->data + archive->size,
-                 extract_entry, &ex) != 0) {
-        shell_println("lpkg: bad archive (checksum)");
+    if (write_stub(name, applet[0] ? applet : name) != RAMFS_OK) {
+        shell_println("lpkg: out of memory writing stub");
         return -1;
     }
 
     char manifest[96];
+    char binpath[96] = "/bin/";
+    size_t b = strlen(binpath);
+    for (const char *s = name; *s && b + 1 < sizeof(binpath); s++)
+        binpath[b++] = *s;
+    binpath[b] = '\0';
     manifest_path(name, manifest, sizeof(manifest));
-    write_ramfs_file(manifest, ex.manifest, ex.manifest_len);
-    append_or_replace_db(pkg.name, pkg.version, pkg.category, 0);
+    write_ramfs_file(manifest, binpath, strlen(binpath));
+    char nl = '\n';
+    ramfs_write_at(ramfs_resolve(ramfs_root(), manifest), strlen(binpath), &nl, 1);
+
+    db_update(name, VERSION, category, 0);
 
     shell_print("lpkg: installed ");
     shell_print(name);
     shell_print(" (");
-    shell_print_dec(ex.files);
-    shell_println(" files)");
+    shell_print(applet);
+    shell_println(")");
     return 0;
 }
 
@@ -374,7 +301,7 @@ static int remove_one(const char *name)
     }
     char manifest[96];
     manifest_path(name, manifest, sizeof(manifest));
-    static char list[3072];
+    static char list[512];
     int len = read_ramfs_file(manifest, list, sizeof(list));
     int removed = 0;
     if (len > 0) {
@@ -392,7 +319,7 @@ static int remove_one(const char *name)
         }
     }
     ramfs_delete(ramfs_root(), manifest);
-    append_or_replace_db(name, "", "", 1);
+    db_update(name, "", "", 1);
 
     shell_print("lpkg: removed ");
     shell_print(name);
@@ -402,101 +329,201 @@ static int remove_one(const char *name)
     return 0;
 }
 
-/* --- shell subcommands --- */
-
-struct list_ctx {
-    uint32_t shown;
-};
-
-static int list_cb(const struct repo_pkg *pkg, void *ctx)
-{
-    struct list_ctx *lc = ctx;
-    shell_print(pkg->name);
-    shell_print("  ");
-    shell_print(pkg->category);
-    if (installed_contains(pkg->name))
-        shell_print("  [installed]");
-    shell_println("");
-    lc->shown++;
-    return 0;
-}
-
-static void lower_copy(char *dst, const char *src, size_t size)
-{
-    size_t i = 0;
-    for (; src[i] && i + 1 < size; i++)
-        dst[i] = (src[i] >= 'A' && src[i] <= 'Z') ? (char)(src[i] + 32) : src[i];
-    dst[i] = '\0';
-}
+/* --- shell subcommands ------------------------------------------------ */
 
 static int contains_ci(const char *haystack, const char *needle)
 {
-    char h[128], n[64];
-    lower_copy(h, haystack, sizeof(h));
-    lower_copy(n, needle, sizeof(n));
-    size_t nlen = strlen(n);
-    for (int i = 0; h[i]; i++)
-        if (strncmp_ci(h + i, n, nlen) == 0)
+    char n[40];
+    size_t i = 0;
+    for (; needle[i] && i + 1 < sizeof(n); i++) {
+        char c = needle[i];
+        n[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+    }
+    n[i] = '\0';
+    size_t nlen = i;
+    if (nlen == 0)
+        return 1;
+
+    for (size_t start = 0; haystack[start]; start++) {
+        size_t k = 0;
+        while (k < nlen && haystack[start + k]) {
+            char c = haystack[start + k];
+            if (c >= 'A' && c <= 'Z')
+                c = (char)(c + 32);
+            if (c != n[k])
+                break;
+            k++;
+        }
+        if (k == nlen)
             return 1;
-    return 0;
-}
-
-struct search_ctx {
-    const char *query;
-    uint32_t matches;
-};
-
-static int search_cb(const struct repo_pkg *pkg, void *ctx)
-{
-    struct search_ctx *sc = ctx;
-    if (contains_ci(pkg->name, sc->query) ||
-        contains_ci(pkg->description, sc->query)) {
-        shell_print(pkg->name);
-        shell_print("  ");
-        shell_println(pkg->description);
-        sc->matches++;
     }
     return 0;
 }
 
-static void show_info(const char *name)
+static void print_record(uint64_t index, int verbose)
 {
-    struct repo_pkg pkg;
-    if (!find_pkg(name, &pkg)) {
+    const struct repo_record *r = record_at(index);
+    char name[40], category[12], applet[16];
+    record_name(r, name, sizeof(name));
+    record_field(r->category, sizeof(r->category), category, sizeof(category));
+    record_field(r->applet, sizeof(r->applet), applet, sizeof(applet));
+
+    if (verbose) {
+        shell_print("name:        "); shell_println(name);
+        shell_print("version:     "); shell_println(VERSION);
+        shell_print("category:    "); shell_println(category);
+        shell_print("applet:      "); shell_println(applet);
+        shell_print("depends:     ");
+        if (r->dep_index == NO_DEP) {
+            shell_println("-");
+        } else {
+            char dep[40];
+            record_name(record_at(r->dep_index), dep, sizeof(dep));
+            shell_println(dep);
+        }
+        shell_print("description: ");
+        shell_print(category);
+        shell_print(" package for the LunarPSD lunarbox toolset (");
+        shell_print(applet);
+        shell_println(")");
+        shell_print("record:      ");
+        shell_print_dec(index);
+        shell_println(" in REPO.DB");
+        shell_print("status:      ");
+        shell_println(installed_contains(name) ? "[installed]" : "[available]");
+        return;
+    }
+
+    shell_print(name);
+    shell_print("  ");
+    shell_print(category);
+    if (installed_contains(name))
+        shell_print("  [installed]");
+    shell_println("");
+}
+
+static void cmd_stats(void)
+{
+    if (!load_repo()) {
+        shell_println("lpkg: REPO.DB unavailable");
+        return;
+    }
+    /* One linear pass for the category histogram (8 categories). */
+    char cats[8][12];
+    uint32_t counts[8] = {0};
+    uint32_t ncats = 0;
+    for (uint64_t i = 0; i < repo_count; i++) {
+        char c[12];
+        record_field(record_at(i)->category, sizeof(record_at(i)->category),
+                     c, sizeof(c));
+        uint32_t k = 0;
+        while (k < ncats && strcmp(cats[k], c) != 0)
+            k++;
+        if (k == ncats && ncats < 8) {
+            memcpy(cats[ncats], c, sizeof(c));
+            ncats++;
+        }
+        if (k < 8)
+            counts[k]++;
+    }
+    shell_print("total packages:  "); shell_print_dec(repo_count); shell_println("");
+    shell_print("categories:      "); shell_print_dec(ncats); shell_println("");
+    for (uint32_t k = 0; k < ncats; k++) {
+        shell_print("  ");
+        shell_print(cats[k]);
+        shell_print(": ");
+        shell_print_dec(counts[k]);
+        shell_println("");
+    }
+    shell_print("REPO.DB size:    "); shell_print_dec(repo_node->size);
+    shell_println(" bytes");
+    shell_print("record size:     "); shell_print_dec(RECORD_SIZE);
+    shell_println(" bytes (sorted, binary search O(log N))");
+    shell_print("installed:       "); shell_print_dec(lpkg_installed_count());
+    shell_println("");
+    shell_print("available:       "); shell_print_dec(repo_count - lpkg_installed_count());
+    shell_println("");
+}
+
+static void cmd_list(const char *page_arg)
+{
+    if (!load_repo()) {
+        shell_println("lpkg: REPO.DB unavailable");
+        return;
+    }
+    uint64_t page = 1;
+    if (page_arg[0]) {
+        uint64_t v = 0;
+        const char *p = page_arg;
+        while (*p >= '0' && *p <= '9')
+            v = v * 10 + (uint64_t)(*p++ - '0');
+        if (v > 0)
+            page = v;
+    }
+    uint64_t pages = (repo_count + LIST_PAGE - 1) / LIST_PAGE;
+    if (page > pages)
+        page = pages;
+    uint64_t start = (page - 1) * LIST_PAGE;
+    uint64_t end = start + LIST_PAGE;
+    if (end > repo_count)
+        end = repo_count;
+    for (uint64_t i = start; i < end; i++)
+        print_record(i, 0);
+    shell_print("lpkg: page ");
+    shell_print_dec(page);
+    shell_print("/");
+    shell_print_dec(pages);
+    shell_print(" (");
+    shell_print_dec(repo_count);
+    shell_println(" packages)");
+}
+
+static void cmd_search(const char *query)
+{
+    if (!load_repo()) {
+        shell_println("lpkg: REPO.DB unavailable");
+        return;
+    }
+    if (query[0] == '\0') {
+        shell_println("usage: lpkg search <query>");
+        return;
+    }
+    uint64_t matches = 0;
+    uint64_t printed = 0;
+    for (uint64_t i = 0; i < repo_count; i++) {
+        char name[40];
+        record_name(record_at(i), name, sizeof(name));
+        if (contains_ci(name, query)) {
+            matches++;
+            if (printed < LIST_PAGE) {
+                print_record(i, 0);
+                printed++;
+            }
+        }
+    }
+    shell_print("lpkg: ");
+    shell_print_dec(matches);
+    shell_println(" match(es)");
+}
+
+static void cmd_info(const char *name)
+{
+    uint32_t index;
+    if (name[0] == '\0') {
+        shell_println("usage: lpkg info <name>");
+        return;
+    }
+    if (!repo_find(name, &index)) {
         shell_print("lpkg: package not found: ");
         shell_println(name);
         return;
     }
-    shell_print("name:        "); shell_println(pkg.name);
-    shell_print("version:     "); shell_println(pkg.version);
-    shell_print("category:    "); shell_println(pkg.category);
-    shell_print("description: "); shell_println(pkg.description);
-    shell_print("depends:     "); shell_println(pkg.depends);
-    shell_print("status:      ");
-    shell_println(installed_contains(name) ? "installed" : "not installed");
-
-    char path[160] = REPO_DIR "/";
-    size_t pos = strlen(path);
-    for (const char *s = name; *s && pos + 1 < sizeof(path); s++)
-        path[pos++] = *s;
-    const char *suffix = ".lpkg";
-    while (*suffix && pos + 1 < sizeof(path))
-        path[pos++] = *suffix++;
-    path[pos] = '\0';
-    struct ramfs_node *archive = ramfs_resolve(ramfs_root(), path);
-    shell_print("archive:     ");
-    shell_print(path);
-    if (archive) {
-        shell_print(" (");
-        shell_print_dec(archive->size);
-        shell_print(" bytes)");
-    }
-    shell_println("");
+    print_record(index, 1);
 }
 
-static void list_installed(void)
+static void cmd_installed(void)
 {
-    static char db[4096];
+    static char db[2048];
     int len = read_ramfs_file(DB_FILE, db, sizeof(db));
     if (len <= 0) {
         shell_println("lpkg: no packages installed");
@@ -521,11 +548,12 @@ static void list_installed(void)
 static void usage(void)
 {
     shell_println("usage: lpkg <command>");
-    shell_println("  list                available packages");
-    shell_println("  search <query>      filter by name/description");
-    shell_println("  install <name>      install (with dependencies)");
+    shell_println("  stats               repository statistics");
+    shell_println("  list [page]         25 packages per page");
+    shell_println("  search <query>      match names (up to 25 shown)");
+    shell_println("  info <name>         metadata via binary search");
+    shell_println("  install <name>      install with dependencies");
     shell_println("  remove <name>       remove installed files");
-    shell_println("  info <name>         package metadata");
     shell_println("  installed           installed packages");
 }
 
@@ -545,52 +573,69 @@ void lpkg_execute(const char *args)
         tokens[argc][n] = '\0';
         argc++;
     }
-
     if (argc == 0) {
         usage();
         return;
     }
     const char *cmd = tokens[0];
-
-    if (strcmp(cmd, "list") == 0) {
-        struct list_ctx lc = {0};
-        uint32_t total = (uint32_t)index_foreach(list_cb, &lc);
-        shell_print("lpkg: ");
-        shell_print_dec(lc.shown);
-        shell_print(" shown of ");
-        shell_print_dec(total);
-        shell_println(" packages in repo");
-    } else if (strcmp(cmd, "search") == 0) {
-        if (argc < 2) { usage(); return; }
-        struct search_ctx sc = {tokens[1], 0};
-        index_foreach(search_cb, &sc);
-        shell_print("lpkg: ");
-        shell_print_dec(sc.matches);
-        shell_println(" match(es)");
-    } else if (strcmp(cmd, "install") == 0) {
-        if (argc < 2) { usage(); return; }
-        install_one(tokens[1], 0);
+    if (strcmp(cmd, "stats") == 0)
+        cmd_stats();
+    else if (strcmp(cmd, "list") == 0)
+        cmd_list(argc > 1 ? tokens[1] : "");
+    else if (strcmp(cmd, "search") == 0)
+        cmd_search(argc > 1 ? tokens[1] : "");
+    else if (strcmp(cmd, "info") == 0)
+        cmd_info(argc > 1 ? tokens[1] : "");
+    else if (strcmp(cmd, "install") == 0) {
+        if (argc < 2) usage();
+        else install_one(tokens[1], 0);
     } else if (strcmp(cmd, "remove") == 0) {
-        if (argc < 2) { usage(); return; }
-        remove_one(tokens[1]);
-    } else if (strcmp(cmd, "info") == 0) {
-        if (argc < 2) { usage(); return; }
-        show_info(tokens[1]);
-    } else if (strcmp(cmd, "installed") == 0) {
-        list_installed();
-    } else {
+        if (argc < 2) usage();
+        else remove_one(tokens[1]);
+    } else if (strcmp(cmd, "installed") == 0)
+        cmd_installed();
+    else
         usage();
-    }
 }
 
 void lpkg_init(void)
 {
     ramfs_mkdir_p(ramfs_root(), DB_DIR "/files");
+    if (!load_repo()) {
+        shell_println("lpkg: REPO.DB missing from initrd");
+        return;
+    }
+    /* Pre-install the essential base packages. */
+    for (size_t i = 0; i < sizeof(base_packages) / sizeof(base_packages[0]); i++) {
+        const char *name = base_packages[i];
+        uint32_t index;
+        if (!repo_find(name, &index) || installed_contains(name))
+            continue;
+        char applet[16], category[12];
+        record_field(record_at(index)->applet, sizeof(record_at(index)->applet),
+                     applet, sizeof(applet));
+        record_field(record_at(index)->category, sizeof(record_at(index)->category),
+                     category, sizeof(category));
+        if (write_stub(name, applet[0] ? applet : name) != RAMFS_OK)
+            continue;
+        char manifest[96];
+        manifest_path(name, manifest, sizeof(manifest));
+        char binpath[96] = "/bin/";
+        size_t b = strlen(binpath);
+        for (const char *s = name; *s && b + 1 < sizeof(binpath); s++)
+            binpath[b++] = *s;
+        binpath[b] = '\0';
+        write_ramfs_file(manifest, binpath, strlen(binpath));
+        char nl = '\n';
+        ramfs_write_at(ramfs_resolve(ramfs_root(), manifest),
+                       strlen(binpath), &nl, 1);
+        db_update(name, VERSION, category, 0);
+    }
 }
 
 uint32_t lpkg_installed_count(void)
 {
-    static char db[4096];
+    static char db[2048];
     int len = read_ramfs_file(DB_FILE, db, sizeof(db));
     if (len <= 0)
         return 0;
@@ -605,13 +650,5 @@ uint32_t lpkg_installed_count(void)
 
 uint32_t lpkg_repo_count(void)
 {
-    if (load_index() == 0)
-        return 0;
-    uint32_t count = 0;
-    for (int i = 0; i < index_len; i++)
-        if (index_buf[i] == '\n')
-            count++;
-    if (index_len > 0 && index_buf[index_len - 1] != '\n')
-        count++;
-    return count;
+    return load_repo() ? (uint32_t)repo_count : 0;
 }

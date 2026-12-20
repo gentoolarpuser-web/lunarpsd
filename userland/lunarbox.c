@@ -2401,6 +2401,261 @@ static int a_shout(int argc, char **argv)
     return 0;
 }
 
+/* --- applets: flagship extras --------------------------------------- */
+
+static void tree_walk(const char *path, int depth)
+{
+    char buf[1024];
+    int fd = open_path(path, O_RDONLY, 0);
+    if (fd < 0)
+        return;
+    long n;
+    while ((n = syscall3(SYS_GETDENTS64, fd, (long)buf, sizeof(buf))) > 0) {
+        long pos = 0;
+        while (pos < n) {
+            struct linux_dirent64 *d = (struct linux_dirent64 *)(buf + pos);
+            char name[64];
+            unsigned char type = d->d_type;
+            int k = 0;
+            while (d->d_name[k] && k < 63) {
+                name[k] = d->d_name[k];
+                k++;
+            }
+            name[k] = '\0';
+            if (name[0] && !(name[0] == '.' && (name[1] == '\0' ||
+                (name[1] == '.' && name[2] == '\0')))) {
+                for (int i = 0; i < depth; i++)
+                    out_str("|   ");
+                out_str("|-- ");
+                out_line(name);
+                if (type == 4) {
+                    char child[256];
+                    int cl = 0;
+                    for (const char *s = path; *s && cl < 250; s++)
+                        child[cl++] = *s;
+                    if (cl > 1 && child[cl - 1] == '/')
+                        cl--;
+                    child[cl++] = '/';
+                    for (int j = 0; name[j] && cl < 250; j++)
+                        child[cl++] = name[j];
+                    child[cl] = '\0';
+                    tree_walk(child, depth + 1);
+                }
+            }
+            if (d->d_reclen == 0)
+                break;
+            pos += d->d_reclen;
+        }
+    }
+    close_fd(fd);
+}
+
+static int a_tree(int argc, char **argv)
+{
+    const char *path = argc > 1 ? argv[1] : ".";
+    out_line(path);
+    tree_walk(path, 0);
+    return 0;
+}
+
+static int a_crc32(int argc, char **argv)
+{
+    if (load_text(argc, argv, 1) < 0)
+        return 1;
+    out_hex(crc32((const unsigned char *)g_in, g_in_len));
+    out_char('\n');
+    return 0;
+}
+
+#define MAZE_W 41
+#define MAZE_H 15
+
+static int a_maze(int argc, char **argv)
+{
+    static char grid[MAZE_H][MAZE_W + 1];
+    rnd_seed(argc);
+    for (int y = 0; y < MAZE_H; y++)
+        for (int x = 0; x < MAZE_W; x++)
+            grid[y][x] = '#';
+    /* Randomised depth-first carve on the odd lattice. */
+    int stack_x[256], stack_y[256], sp = 0;
+    stack_x[sp] = 1; stack_y[sp] = 1; sp++;
+    grid[1][1] = ' ';
+    while (sp > 0) {
+        int cx = stack_x[sp - 1], cy = stack_y[sp - 1];
+        int dirs[4] = {0, 1, 2, 3};
+        for (int i = 3; i > 0; i--) {
+            int j = (int)(rnd() % (unsigned long)(i + 1));
+            int t = dirs[i]; dirs[i] = dirs[j]; dirs[j] = t;
+        }
+        int moved = 0;
+        for (int i = 0; i < 4 && !moved; i++) {
+            int dx = dirs[i] == 0 ? 2 : dirs[i] == 1 ? -2 : 0;
+            int dy = dirs[i] == 2 ? 2 : dirs[i] == 3 ? -2 : 0;
+            int nx = cx + dx, ny = cy + dy;
+            if (nx > 0 && nx < MAZE_W - 1 && ny > 0 && ny < MAZE_H - 1 &&
+                grid[ny][nx] == '#') {
+                grid[cy + dy / 2][cx + dx / 2] = ' ';
+                grid[ny][nx] = ' ';
+                stack_x[sp] = nx; stack_y[sp] = ny; sp++;
+                moved = 1;
+            }
+        }
+        if (!moved)
+            sp--;
+    }
+    grid[MAZE_H - 2][MAZE_W - 2] = ' ';
+    for (int y = 0; y < MAZE_H; y++)
+        out_line(grid[y]);
+    return 0;
+}
+
+static int a_bf(int argc, char **argv)
+{
+    if (argc < 2) {
+        out_line("usage: bf <program.bf>");
+        return 1;
+    }
+    static char prog[4096];
+    static unsigned char tape[4096];
+    int fd = open_path(argv[1], O_RDONLY, 0);
+    if (fd < 0) {
+        out_line("bf: cannot open program");
+        return 1;
+    }
+    int n = read_all(fd, prog, sizeof(prog));
+    close_fd(fd);
+    int ptr = 0;
+    for (int ip = 0; ip < n; ip++) {
+        switch (prog[ip]) {
+        case '>': if (ptr < 4095) ptr++; break;
+        case '<': if (ptr > 0) ptr--; break;
+        case '+': tape[ptr]++; break;
+        case '-': tape[ptr]--; break;
+        case '.': out_char((char)tape[ptr]); break;
+        case ',': {
+            char c;
+            if (syscall3(SYS_READ, 0, (long)&c, 1) > 0)
+                tape[ptr] = (unsigned char)c;
+            break;
+        }
+        case '[': {
+            if (tape[ptr])
+                break;
+            int depth = 1;
+            while (depth && ++ip < n) {
+                if (prog[ip] == '[') depth++;
+                else if (prog[ip] == ']') depth--;
+            }
+            break;
+        }
+        case ']': {
+            if (!tape[ptr])
+                break;
+            int depth = 1;
+            while (depth && --ip >= 0) {
+                if (prog[ip] == ']') depth++;
+                else if (prog[ip] == '[') depth--;
+            }
+            break;
+        }
+        default: break;
+        }
+    }
+    return 0;
+}
+
+static int a_forth(int argc, char **argv)
+{
+    long stack[64];
+    int sp = 0;
+    for (int i = 1; i < argc; i++) {
+        const char *t = argv[i];
+        if ((t[0] >= '0' && t[0] <= '9') || t[0] == '-') {
+            if (sp < 64)
+                stack[sp++] = parse_signed(t);
+        } else if (k_strcmp(t, "+") == 0 || k_strcmp(t, "-") == 0 ||
+                   k_strcmp(t, "*") == 0 || k_strcmp(t, "/") == 0) {
+            if (sp < 2) { out_line("forth: stack underflow"); return 1; }
+            long b = stack[--sp], a = stack[--sp];
+            long v = 0;
+            if (t[0] == '+') v = a + b;
+            else if (t[0] == '-') v = a - b;
+            else if (t[0] == '*') v = a * b;
+            else v = b ? a / b : 0;
+            stack[sp++] = v;
+        } else if (k_strcmp(t, "dup") == 0) {
+            if (sp > 0 && sp < 64) stack[sp] = stack[sp - 1], sp++;
+        } else if (k_strcmp(t, "swap") == 0) {
+            if (sp >= 2) { long x = stack[sp-1]; stack[sp-1] = stack[sp-2]; stack[sp-2] = x; }
+        } else if (k_strcmp(t, "drop") == 0) {
+            if (sp > 0) sp--;
+        } else if (k_strcmp(t, ".") == 0) {
+            if (sp > 0) { out_num(stack[--sp]); out_char(' '); }
+        } else {
+            out_str("forth: ? ");
+            out_line(t);
+        }
+    }
+    out_char('\n');
+    return 0;
+}
+
+static int a_gravity(int argc, char **argv)
+{
+    long t_max = argc > 1 ? parse_signed(argv[1]) : 10;
+    if (t_max < 0) t_max = 10;
+    if (t_max > 60) t_max = 60;
+    out_line(" t(s)   fall(m)  speed(m/s)");
+    for (long t = 0; t <= t_max; t++) {
+        long y_cm = 981 * t * t / 2; /* 1/2 g t^2, g = 9.81 m/s^2 */
+        long v_cm = 981 * t;
+        if (t < 10) out_char(' ');
+        out_num(t);
+        out_str("      ");
+        out_num(y_cm / 100);
+        out_char('.');
+        out_num((y_cm % 100) / 10);
+        out_str("     ");
+        out_num(v_cm / 100);
+        out_char('.');
+        out_num((v_cm % 100) / 10);
+        out_char('\n');
+    }
+    return 0;
+}
+
+static int a_starmap(int argc, char **argv)
+{
+    enum { W = 60, H = 12 };
+    static char sky[H][W + 1];
+    rnd_seed(argc);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            sky[y][x] = ' ';
+    static const char symbols[] = ".*+o";
+    for (int i = 0; i < 90; i++)
+        sky[rnd() % H][rnd() % W] = symbols[rnd() % 4];
+    /* One constellation: connected dots. */
+    static const int cx[] = {10, 14, 18, 26, 30};
+    static const int cy[] = {2, 5, 3, 7, 4};
+    for (int i = 0; i + 1 < 5; i++) {
+        int dx = cx[i + 1] - cx[i], dy = cy[i + 1] - cy[i];
+        int steps = (dx > 0 ? dx : -dx) + (dy > 0 ? dy : -dy);
+        for (int s = 0; s <= steps; s++) {
+            int x = cx[i] + dx * s / (steps ? steps : 1);
+            int y = cy[i] + dy * s / (steps ? steps : 1);
+            if (y >= 0 && y < H && x >= 0 && x < W && sky[y][x] == ' ')
+                sky[y][x] = '.';
+        }
+        sky[cy[i]][cx[i]] = 'O';
+    }
+    for (int y = 0; y < H; y++)
+        out_line(sky[y]);
+    out_line("Constellation: Luna Major");
+    return 0;
+}
+
 /* --- dispatch ------------------------------------------------------- */
 
 struct applet {
@@ -2449,6 +2704,9 @@ static const struct applet applets[] = {
     {"join", a_join}, {"split", a_split}, {"zebra", a_zebra},
     {"noblank", a_noblank}, {"title", a_title}, {"snake", a_snake},
     {"shout", a_shout},
+    /* flagship extras */
+    {"tree", a_tree}, {"crc32", a_crc32}, {"maze", a_maze}, {"bf", a_bf},
+    {"forth", a_forth}, {"gravity", a_gravity}, {"starmap", a_starmap},
 };
 
 #define APPLET_COUNT (sizeof(applets) / sizeof(applets[0]))

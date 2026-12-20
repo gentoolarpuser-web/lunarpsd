@@ -1,14 +1,14 @@
-# LunarPSD 0.6.0 (Vezer 0.6.0-vezer kernel) — Architecture & Milestone Plan
+# LunarPSD 0.6.1 (Vezer 0.6.1-vezer kernel) — Architecture & Milestone Plan
 
 LunarPSD ("Plain Standing Distro") is a minimal 64-bit
 freestanding x86_64 OS running on the Vezer kernel, in C, booted
 via GRUB (Multiboot2) on Arch/Vexel Linux and tested in QEMU.
 
-Status: **LunarPSD 0.6.0 complete — M1–M10 implemented and
-gate-verified** (see M1–M10 notes below). Tags: `v0.1.0`
+Status: **LunarPSD 0.6.1 complete — M1–M11 implemented and
+gate-verified** (see M1–M11 notes below). Tags: `v0.1.0`
 (rollback point), `v0.2.0-m5` (M5 checkpoint), `v0.2.0`,
-`v0.3.0`, `v0.4.0`, `v0.5.0`, `v0.6.0` (this release). Each
-milestone was gated in QEMU before the next started.
+`v0.3.0`, `v0.4.0`, `v0.5.0`, `v0.6.0`, `v0.6.1` (this release).
+Each milestone was gated in QEMU before the next started.
 
 ## Milestone 1 implementation notes (verified in QEMU)
 
@@ -367,9 +367,58 @@ from ramfs via `exec <path> [args...]` (or `/path` directly).
   M5 (27), M6 (19), flaner (15) and life/calc (11) suites all
   re-ran green. Every session: 0 triple faults / 0 exceptions.
 
+## Milestone 11 (0.6.1) — scale the repo to 110,052 packages
+
+- REPO.DB: instead of 100,000 unpacked files or heap structs, one
+  contiguous sorted file of fixed **64-byte records**
+  (`name[30] category[8] applet[14] dep_index u32 flags
+  reserved[7]`) living in ramfs, queried **in place** by
+  `lpkg` with O(log N) binary search (17 comparisons for 110k
+  entries). 7,043,328 bytes total. The kernel never copies it.
+- Shared engine: `/lib/lunarbox.elf` (one ELF, 123 applets).
+  Packages install as tiny stubs `/bin/<name>` containing
+  `#!/lib/lunarbox.elf <applet>`; the kernel exec path gained
+  shebang support (interp + applet id + the caller's args), so
+  every package runs in Ring 3 via the shared ELF. New flagship
+  applets: `gravity`, `starmap`, `bf` (brainfuck), `forth`,
+  `maze`, `tree`, `crc32`.
+- `scripts/gen_repo.py`: derives the applet set from
+  `lunarbox --list`, keeps the flagship utilities, generates the
+  bulk families (`astro-catalog-*` 20k, `rfc-ref-*`,
+  `posix-man-*`, `unit-conv-*`, `hash-tool-*`, `algo-bench-*`,
+  `lunar-mod-*`, `game-cart-*`, `net-tool-*`, `sys-info-*` 10k
+  each), sorts lexicographically and resolves dependency indices.
+  Categories: astro 30000, dev 20009, net 20000, games 10020,
+  crypto 10006, math 10005, sys 10002, core 10.
+- `lpkg stats` (total, category histogram, DB size, installed),
+  `list [page]` (25/page, "page N/4403"), `search` (scan, up to
+  25 shown + total), `info` (binary search, record index,
+  [installed]/[available]), `install` (dep chain walk via dep
+  indices), `remove`, `installed`. Base install at boot is only
+  the 8 essentials (`ls cat echo pwd mkdir rm cp mv`) - 110,044
+  packages start available. `flaner` now prints
+  `Packages: 13 (lpkg) / 110052 repo`.
+- The Makefile QEMU target uses `-m 512M` (PMM reported 511 MiB
+  usable; heap stays 16 MiB). initrd is 6.9 MiB (< 8 MiB).
+- Gate: stats 110052 / 8 categories / 7043328 bytes; list pages
+  1 and 2 of 4403; search `astro-catalog-0001` → 10 matches;
+  `info sys-info-9999` via binary search near the end of the DB;
+  install `moonphase` (pulls lunarbox),
+  `astro-catalog-00042` (pulls orbit → lunarbox already
+  installed), `lunar-mod-9999` (→ moonphase, already installed);
+  all run by bare name in Ring 3;
+  `exec /bin/calc 2 + 3` → `5 (0x5)`; `remove
+  astro-catalog-00042` → command unknown again; flaner line
+  above. All suites re-ran green (M5 27, M6 19, flaner 15,
+  life/calc 11) with **0 triple faults / 0 exceptions** in every
+  session.
+- Fixed while gating: the stub's script path leaked into the
+  applet's arguments (calc saw "/bin/calc 2 + 3"); the kernel now
+  passes `interp applet <args...>`.
+
 ## Global constraints (all milestones)
 
-- Name/version: `LunarPSD`, kernel `Vezer 0.6.0-vezer`
+- Name/version: `LunarPSD`, kernel `Vezer 0.6.1-vezer`
 - Identity: Lunar theme — Deep Space Void `#07090D` background,
   Regolith Silver `#E2E8F0` text, Crater Slate `#475569`
   borders/muted labels, Earthshine Cyan `#38BDF8` accent and

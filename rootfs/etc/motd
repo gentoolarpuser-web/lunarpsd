@@ -1,3 +1,3 @@
-Welcome to LunarPSD 0.6.0
+Welcome to LunarPSD 0.6.1
 Plain Standing Distro - running the Vezer kernel.
-Type 'lpkg list' to browse packages, 'flaner' for system info.
+Type 'lpkg stats' for the 100,000+ package repo, 'flaner' for info.

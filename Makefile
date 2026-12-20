@@ -21,7 +21,7 @@ USERLAND_CFLAGS := -Os -ffreestanding -static -nostdlib -no-pie \
                   -fdata-sections -Wl,--gc-sections -Wl,--build-id=none -s
 USERLAND_SRCS := $(wildcard userland/*.c)
 USERLAND_BINS := $(patsubst userland/%.c,rootfs/bin/%,$(USERLAND_SRCS))
-REPO_INDEX := rootfs/var/repo/INDEX
+REPO_DB := rootfs/var/repo/REPO.DB
 
 CFILES  := $(shell find src -name '*.c' | sort)
 HEADERS := $(shell find src -name '*.h' | sort)
@@ -30,7 +30,7 @@ COBJS   := $(patsubst src/%.c,build/%.o,$(CFILES))
 AOBJS   := $(patsubst src/%.asm,build/%.ao,$(AFILES))
 OBJS    := $(AOBJS) $(COBJS)
 
-QEMU_FLAGS := -cdrom $(ISO) -serial stdio -no-reboot -no-shutdown \
+QEMU_FLAGS := -m 512M -cdrom $(ISO) -serial stdio -no-reboot -no-shutdown \
               -d int,cpu_reset -D build/qemu.log
 
 .PHONY: all iso run clean initrd
@@ -55,12 +55,12 @@ rootfs/bin/%: userland/%.c
 	@mkdir -p rootfs/bin
 	$(CC) $(USERLAND_CFLAGS) -o $@ $<
 
-# The lpkg repository: INDEX + one .lpkg per lunarbox applet, generated
-# from the built binary so package names always match the toolset.
-$(REPO_INDEX): rootfs/bin/lunarbox scripts/gen_repo.py
+# The lpkg repository: sorted fixed-record REPO.DB (100,000+ packages)
+# plus the shared /lib/lunarbox.elf, generated from the built binary.
+$(REPO_DB): rootfs/bin/lunarbox scripts/gen_repo.py
 	python3 scripts/gen_repo.py rootfs/bin/lunarbox
 
-$(INITRD): $(ROOTFS_FILES) $(USERLAND_BINS) $(REPO_INDEX)
+$(INITRD): $(ROOTFS_FILES) $(USERLAND_BINS) $(REPO_DB)
 	tar --sort=name --owner=0 --group=0 --numeric-owner \
 	    --mtime='@1735689600' -cf $@ -C rootfs .
 
@@ -77,4 +77,4 @@ run: iso
 
 clean:
 	rm -rf build $(ISO) $(INITRD) $(LUNAR_ISO) rootfs/bin \
-	       rootfs/var/repo/pkgs rootfs/var/repo/INDEX
+	       rootfs/var/repo/REPO.DB rootfs/lib/lunarbox.elf
