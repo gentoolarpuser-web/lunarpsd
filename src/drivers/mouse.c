@@ -16,86 +16,6 @@ static int packet_index;
 static volatile int mouse_dirty;
 static int mouse_sensitivity = 1;
 
-/* --- QEMU/VMware VMMouse absolute pointer ---------------------------
- * The VMware backdoor port (0x5658) exposes an absolute pointer when
- * QEMU's vmport device is present: EAX = magic, EBX = command,
- * ECX = argument, EDX = port, then `inl %dx, %eax`; the answer comes
- * back in EAX/EBX. A version probe guards everything - when it does
- * not answer with the expected id we simply keep the PS/2 relative
- * path, so an absent device costs nothing. */
-#define VMPORT_PORT 0x5658u
-#define VMPORT_MAGIC 0x564D5868u
-#define VMMOUSE_VERSION 0x3442554Du /* "MUB4" */
-#define VMMOUSE_CMD_GETVERSION 0x0Au
-#define VMMOUSE_CMD_ENABLE 0x454E4F4Au      /* 'JONE' */
-#define VMMOUSE_CMD_ABSPOINTER_DATA 0x27u
-#define VMMOUSE_CMD_ABSPOINTER_STATUS 0x28u
-#define VMMOUSE_CMD_ABSPOINTER_COMMAND 0x26u
-#define VMMOUSE_ENABLE_ABSOLUTE 0x0001u
-
-static int vmmouse_enabled;
-
-static void vmport(uint32_t cmd, uint32_t arg, uint32_t *eax, uint32_t *ebx)
-{
-    uint32_t a = VMPORT_MAGIC, b = cmd, c = arg, d = VMPORT_PORT;
-    __asm__ volatile ("inl %%dx, %%eax"
-                      : "+a"(a), "+b"(b), "+c"(c), "+d"(d));
-    *eax = a;
-    *ebx = b;
-}
-
-static void vmmouse_init(void)
-{
-    uint32_t eax = 0, ebx = 0;
-    vmport(VMMOUSE_CMD_GETVERSION, VMPORT_PORT, &eax, &ebx);
-    serial_printf("VMMouse: probe eax=%x ebx=%x\n", eax, ebx);
-    if (eax != VMMOUSE_VERSION && ebx != VMMOUSE_VERSION) {
-        serial_puts("VMMouse: unavailable, using PS/2 relative\n");
-        return;
-    }
-    vmport(VMMOUSE_CMD_ENABLE, VMMOUSE_ENABLE_ABSOLUTE, &eax, &ebx);
-    serial_printf("VMMouse: enabled (eax=%x ebx=%x)\n", eax, ebx);
-    vmmouse_enabled = 1;
-}
-
-int mouse_vmmouse_active(void)
-{
-    return vmmouse_enabled;
-}
-
-/* Poll the absolute pointer; called from the WM loop, never from IRQ. */
-void mouse_poll(void)
-{
-    if (!vmmouse_enabled)
-        return;
-    uint32_t eax = 0, ebx = 0;
-    vmport(VMMOUSE_CMD_ABSPOINTER_STATUS, 0, &eax, &ebx);
-    static int logged;
-    if (logged < 4) {
-        serial_printf("VMMouse: status eax=%x ebx=%x\n", eax, ebx);
-        logged++;
-    }
-    if ((eax & 0xFFFFu) < 4)
-        return;
-    vmport(VMMOUSE_CMD_ABSPOINTER_DATA, 0, &eax, &ebx);
-    if (logged < 8) {
-        serial_printf("VMMouse: data eax=%x ebx=%x\n", eax, ebx);
-        logged++;
-    }
-    const struct framebuffer_info *fb = framebuffer_get();
-    int x = (int)((eax >> 16) & 0xFFFFu);
-    int y = (int)(ebx & 0xFFFFu);
-    int buttons = (int)(eax & 0x7u);
-    mouse_x = x * (int)fb->width / 0xFFFF;
-    mouse_y = y * (int)fb->height / 0xFFFF;
-    if (buttons != mouse_buttons) {
-        mouse_buttons = buttons;
-        mouse_dirty = 1;
-    }
-    if (x || y)
-        mouse_dirty = 1;
-}
-
 void mouse_set_sensitivity(int factor)
 {
     mouse_sensitivity = factor >= 1 ? factor : 1;
@@ -233,8 +153,6 @@ void mouse_init(void)
     mouse_y = (int)fb->height / 2;
     packet_index = 0;
     mouse_buttons = 0;
-
-    vmmouse_init(); /* absolute pointer if QEMU exposes it */
 }
 
 void mouse_get_state(struct mouse_state *out)

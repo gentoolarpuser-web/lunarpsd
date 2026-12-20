@@ -894,7 +894,6 @@ void dream_run(void)
             handle_key(key);
             redraw = 1;
         }
-        mouse_poll(); /* absolute pointer, if QEMU exposes VMMouse */
         if (handle_mouse() | mouse_consume_dirty())
             redraw = 1;
         if (animate())
