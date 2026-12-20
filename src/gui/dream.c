@@ -52,7 +52,7 @@ static int tiling = 1;
 static int exit_requested;
 static struct canvas canvas;
 
-static int prev_left;
+static int prev_left_down;
 static int drag_window = -1;
 static int drag_dx, drag_dy;
 
@@ -621,8 +621,11 @@ static int handle_mouse(void)
 {
     struct mouse_state ms;
     mouse_get_state(&ms);
-    int press = ms.left && !prev_left;
-    int release = !ms.left && prev_left;
+    /* Button bitmask: bit 0 = Left. A click is a RISING edge only,
+     * so btn == 0 (or a held button) never fires "dream: click". */
+    int left_down = (ms.left & 0x01) != 0;
+    int press = left_down && !prev_left_down;
+    int release = !left_down && prev_left_down;
     int changed = press || release;
 
     if (press) {
@@ -679,7 +682,7 @@ static int handle_mouse(void)
         if (win->x != old_x || win->y != old_y)
             changed = 1;
     }
-    prev_left = ms.left;
+    prev_left_down = left_down;
     return changed;
 }
 
@@ -865,9 +868,10 @@ void dream_run(void)
     tiling = 1;
     exit_requested = 0;
     drag_window = -1;
-    prev_left = 0;
+    prev_left_down = 0;
 
     mouse_init();
+    mouse_set_sensitivity(3); /* tiny Wayland deltas -> usable speed */
     layout_top_bar();
     serial_puts("dream: entered LunarDream\n");
 

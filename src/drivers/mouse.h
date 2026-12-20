@@ -22,3 +22,6 @@ void mouse_handle_byte(uint8_t data);
  * loop decides when to re-blit. Returns 1 (and clears) if the
  * pointer moved or a button changed since the last call. */
 int mouse_consume_dirty(void);
+
+/* Pointer speed multiplier (1 = raw). LunarDream sets 3. */
+void mouse_set_sensitivity(int factor);

@@ -14,6 +14,12 @@ static int mouse_buttons;
 static uint8_t packet[3];
 static int packet_index;
 static volatile int mouse_dirty;
+static int mouse_sensitivity = 1;
+
+void mouse_set_sensitivity(int factor)
+{
+    mouse_sensitivity = factor >= 1 ? factor : 1;
+}
 
 static void mouse_wait(int for_input)
 {
@@ -74,6 +80,11 @@ void mouse_handle_byte(uint8_t data)
     int dx = (int)packet[1] - (int)((packet[0] << 4) & 0x100);
     int dy = (int)packet[2] - (int)((packet[0] << 3) & 0x100);
 
+    /* Wayland/QEMU deliver tiny 1-3 px deltas; the WM configures a
+     * sensitivity factor so the pointer crosses the screen. */
+    dx *= mouse_sensitivity;
+    dy *= mouse_sensitivity;
+
     mouse_x += dx;
     mouse_y -= dy;
 
@@ -88,10 +99,10 @@ void mouse_handle_byte(uint8_t data)
     mouse_buttons = packet[0] & 0x07;
     mouse_dirty = 1;
 
-    /* Log the first few decoded packets so the stream can be
-     * verified: dx/dy must be non-zero for real movement. */
+    /* Log the first few decoded packets (movement AND button-only
+     * ones) so the stream can be verified. */
     static int logged;
-    if (logged < 5 && (dx != 0 || dy != 0)) {
+    if (logged < 8) {
         serial_printf("mouse: pkt btn=%x dx=%d dy=%d\n", mouse_buttons, dx, dy);
         logged++;
     }
