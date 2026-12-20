@@ -24,13 +24,7 @@ RECORD = struct.Struct("<30s8s14sIB7s")
 VERSION = "0.6.1"
 NO_DEP = 0xFFFFFFFF
 
-FLAGSHIPS = """
-moonphase orbit gravity starmap fortune bf forth maze dice coin base64
-morse crc32 prime fib hexdump strings grep wc sort tree cat ls cp mv rm
-head tail seq calc hello banner box cowsay table password lotto card
-cal clock pick shuffle countdown ascii rot13 uptime sysver echo pwd
-mkdir sqrt
-""".split()
+
 
 # prefix, count, digits, category, applet
 FAMILIES = [
@@ -57,10 +51,12 @@ CATEGORY_GROUPS = {
            "posix-man".split(),
     "crypto": "base64 morse rot13 atbash rot47 caesar cksum crc32 strings "
               "hexdump".split(),
-    "core": "ls pwd cat echo env stat touch mkdir rm cp mv tree".split(),
+    "core": "ls pwd cat echo env stat touch mkdir rm cp mv tree htop "
+            "fastfetch".split(),
     "games": "banner box cowsay fortune table progress spinner password lotto "
              "card cal clock pick shuffle moonphase orbit countdown dice coin "
-             "maze gravity starmap".split(),
+             "maze gravity starmap cmatrix moonsay sl figlet lolcat pipes "
+             "donut stars".split(),
     "sys": "true false yes uptime sysver".split(),
 }
 
@@ -83,17 +79,17 @@ def main():
     lunarbox = sys.argv[1]
     rootfs = sys.argv[2] if len(sys.argv) > 2 else "rootfs"
 
-    applets = set(subprocess.run([lunarbox, "--list"], capture_output=True,
-                                 text=True, check=True).stdout.split())
-    missing = [f for f in FLAGSHIPS if f not in applets]
-    if missing:
-        print(f"gen_repo: flagship utilities missing from lunarbox: {missing}",
-              file=sys.stderr)
+    applet_list = subprocess.run([lunarbox, "--list"], capture_output=True,
+                                 text=True, check=True).stdout.split()
+    if len(applet_list) < 100:
+        print(f"gen_repo: only {len(applet_list)} applets found", file=sys.stderr)
         return 1
 
+    # Every applet is an installable package (so new TTY toys are
+    # registered automatically), plus the runtime and a meta package.
     packages = []  # (name, category, applet, dep_name)
     packages.append(("lunarbox", "core", "lunarbox", None))
-    for name in FLAGSHIPS:
+    for name in applet_list:
         packages.append((name, category_of(name), name, "lunarbox"))
     for prefix, count, digits, category, applet in FAMILIES:
         dep = CHAIN_DEPTH.get(prefix, applet)

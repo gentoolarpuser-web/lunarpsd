@@ -29,8 +29,172 @@ static void shell_newline(void)
     }
 }
 
+/* --- minimal ANSI escape interpreter -------------------------------
+ * Full-screen TTY applets emit ESC[ sequences. Supported: absolute
+ * positioning (H/f), erase display (J) and line (K), relative moves
+ * (A/B/C/D), save/restore (s/u) and SGR colours (m) mapped onto the
+ * Lunar palette. Unknown sequences are swallowed. Row 1 starts just
+ * below the Glyph bar so the bar survives `clear`. */
+#define ANSI_TOP 48u /* Glyph bar (12..40) + rule (48) */
+
+static int ansi_state; /* 0 normal, 1 after ESC, 2 inside CSI */
+static char ansi_buf[24];
+static uint32_t ansi_len;
+static uint32_t ansi_saved_x;
+static uint32_t ansi_saved_y;
+
+static void ansi_erase_display(long mode)
+{
+    const struct framebuffer_info *fb = framebuffer_get();
+    if (mode == 2) {
+        fb_fill_rect(0, ANSI_TOP, fb->width, fb->height - ANSI_TOP,
+                     FB_DEEP_SPACE);
+        cursor_x = SHELL_MARGIN;
+        cursor_y = ANSI_TOP;
+    } else if (mode == 0 || mode == -1) {
+        fb_fill_rect(cursor_x, cursor_y, fb->width - cursor_x, LINE_H,
+                     FB_DEEP_SPACE);
+        if (cursor_y + LINE_H < fb->height)
+            fb_fill_rect(0, cursor_y + LINE_H, fb->width,
+                         fb->height - cursor_y - LINE_H, FB_DEEP_SPACE);
+    }
+}
+
+static void ansi_erase_line(long mode)
+{
+    const struct framebuffer_info *fb = framebuffer_get();
+    if (mode == 2 || mode == -1) {
+        fb_fill_rect(0, cursor_y, fb->width, LINE_H, FB_DEEP_SPACE);
+    } else if (mode == 0) {
+        fb_fill_rect(cursor_x, cursor_y, fb->width - cursor_x, LINE_H,
+                     FB_DEEP_SPACE);
+    }
+}
+
+static uint32_t ansi_color(long code)
+{
+    switch (code) {
+    case 31: case 33: case 91: case 93: return FB_AMBER;
+    case 32: case 34: case 36: case 92: case 94: case 96: return FB_EARTHSHINE;
+    case 35: case 37: case 95: case 97: return FB_REGOLITH;
+    case 30: case 90: return FB_CRATER;
+    default: return FB_REGOLITH;
+    }
+}
+
+static void ansi_dispatch(char final)
+{
+    const struct framebuffer_info *fb = framebuffer_get();
+    long params[8];
+    int nparams = 0;
+    const char *s = ansi_buf;
+    while (*s && nparams < 8) {
+        long value = 0;
+        int digits = 0;
+        while (*s >= '0' && *s <= '9') {
+            value = value * 10 + (*s - '0');
+            s++;
+            digits++;
+        }
+        params[nparams++] = digits ? value : -1;
+        if (*s == ';')
+            s++;
+        else if (*s)
+            s++; /* skip private markers like '?' */
+    }
+    long p0 = nparams > 0 ? params[0] : -1;
+    long p1 = nparams > 1 ? params[1] : -1;
+
+    switch (final) {
+    case 'H':
+    case 'f': {
+        long row = p0 > 0 ? p0 : 1;
+        long col = p1 > 0 ? p1 : 1;
+        cursor_y = ANSI_TOP + (uint32_t)(row - 1) * LINE_H;
+        cursor_x = SHELL_MARGIN + (uint32_t)(col - 1) * LINE_WIDTH;
+        if (cursor_x + LINE_WIDTH > fb->width)
+            cursor_x = fb->width - LINE_WIDTH;
+        if (cursor_y + LINE_H > fb->height)
+            cursor_y = fb->height - LINE_H;
+        break;
+    }
+    case 'J':
+        ansi_erase_display(p0);
+        break;
+    case 'K':
+        ansi_erase_line(p0);
+        break;
+    case 'A':
+        cursor_y = cursor_y > ANSI_TOP + (uint32_t)((p0 > 0 ? p0 : 1) * LINE_H)
+                       ? cursor_y - (uint32_t)((p0 > 0 ? p0 : 1) * LINE_H)
+                       : ANSI_TOP;
+        break;
+    case 'B':
+        cursor_y += (uint32_t)((p0 > 0 ? p0 : 1) * LINE_H);
+        if (cursor_y + LINE_H > fb->height)
+            cursor_y = fb->height - LINE_H;
+        break;
+    case 'C':
+        cursor_x += (uint32_t)((p0 > 0 ? p0 : 1) * LINE_WIDTH);
+        if (cursor_x + LINE_WIDTH > fb->width)
+            cursor_x = fb->width - LINE_WIDTH;
+        break;
+    case 'D': {
+        uint32_t step = (uint32_t)((p0 > 0 ? p0 : 1) * LINE_WIDTH);
+        cursor_x = cursor_x > SHELL_MARGIN + step ? cursor_x - step
+                                                 : SHELL_MARGIN;
+        break;
+    }
+    case 'm':
+        if (nparams == 0 || (nparams == 1 && (p0 == 0 || p0 == -1))) {
+            shell_fg = FB_REGOLITH;
+        } else {
+            for (int i = 0; i < nparams; i++) {
+                if (params[i] == 0)
+                    shell_fg = FB_REGOLITH;
+                else if (params[i] >= 30 && params[i] <= 37)
+                    shell_fg = ansi_color(params[i]);
+                else if (params[i] >= 90 && params[i] <= 97)
+                    shell_fg = ansi_color(params[i]);
+            }
+        }
+        break;
+    case 's':
+        ansi_saved_x = cursor_x;
+        ansi_saved_y = cursor_y;
+        break;
+    case 'u':
+        cursor_x = ansi_saved_x;
+        cursor_y = ansi_saved_y;
+        break;
+    default:
+        break; /* h/l (cursor visibility) and anything else: ignore */
+    }
+}
+
 static void shell_putc(char c)
 {
+    if (ansi_state == 1) {
+        ansi_state = (c == '[') ? 2 : 0;
+        if (ansi_state == 2)
+            ansi_len = 0;
+        return;
+    }
+    if (ansi_state == 2) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+            ansi_buf[ansi_len] = '\0';
+            ansi_dispatch(c);
+            ansi_state = 0;
+        } else if (ansi_len < sizeof(ansi_buf) - 1) {
+            ansi_buf[ansi_len++] = c;
+        }
+        return;
+    }
+    if (c == 27) {
+        ansi_state = 1;
+        return;
+    }
+
     if (c == '\n') {
         shell_newline();
         return;

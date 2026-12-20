@@ -229,8 +229,8 @@ void flaner_print(void)
     };
     const char *values[14] = {
         "user@lunarpsd", "-------------",
-        "LunarPSD 0.6.1 (Plain Standing Distro)",
-        "Vezer 0.6.1-vezer x86_64",
+        "LunarPSD 0.6.2 (Plain Standing Distro)",
+        "Vezer 0.6.2-vezer x86_64",
         uptime_buf, "lunar-sh (built-in)", "edit (modal framebuffer)",
         fs_buf, res_buf, cpu_buf, mem_buf, heap_buf, pkg_buf,
         "-------------",

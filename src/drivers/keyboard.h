@@ -20,3 +20,6 @@ int keyboard_getkey(void);
 /* Non-blocking read: 1 and *key filled if an event is buffered,
  * 0 if none is available. Used by interactive full-screen apps. */
 int keyboard_trygetkey(int *key);
+
+/* 1 if at least one key event is buffered (poll(2) support). */
+int keyboard_pending(void);

@@ -1,14 +1,15 @@
-# LunarPSD 0.6.1 (Vezer 0.6.1-vezer kernel) — Architecture & Milestone Plan
+# LunarPSD 0.6.2 (Vezer 0.6.2-vezer kernel) — Architecture & Milestone Plan
 
 LunarPSD ("Plain Standing Distro") is a minimal 64-bit
 freestanding x86_64 OS running on the Vezer kernel, in C, booted
 via GRUB (Multiboot2) on Arch/Vexel Linux and tested in QEMU.
 
-Status: **LunarPSD 0.6.1 complete — M1–M11 implemented and
-gate-verified** (see M1–M11 notes below). Tags: `v0.1.0`
+Status: **LunarPSD 0.6.2 complete — M1–M12 implemented and
+gate-verified** (see M1–M12 notes below). Tags: `v0.1.0`
 (rollback point), `v0.2.0-m5` (M5 checkpoint), `v0.2.0`,
-`v0.3.0`, `v0.4.0`, `v0.5.0`, `v0.6.0`, `v0.6.1` (this release).
-Each milestone was gated in QEMU before the next started.
+`v0.3.0`, `v0.4.0`, `v0.5.0`, `v0.6.0`, `v0.6.1`, `v0.6.2`
+(this release). Each milestone was gated in QEMU before the next
+started.
 
 ## Milestone 1 implementation notes (verified in QEMU)
 
@@ -416,9 +417,42 @@ from ramfs via `exec <path> [args...]` (or `/path` directly).
   applet's arguments (calc saw "/bin/calc 2 + 3"); the kernel now
   passes `interp applet <args...>`.
 
+## Milestone 12 (0.6.2) — TTY fun & eye-candy suite
+
+- Kernel groundwork for animated TTY applets:
+  - **ANSI interpreter** in the shell console (`shell.c`):
+    absolute positioning (`H`/`f`), erase display/line (`J`/`K`),
+    relative moves (`A`–`D`), save/restore (`s`/`u`) and SGR
+    colours (`m`) mapped onto the Lunar palette (31/33/91/93 →
+    Amber, 32/34/36/92/94/96 → Earthshine, 35/37/95/97 →
+    Regolith, 30/90 → Crater). Row 1 starts below the Glyph bar
+    (y=48) so `clear` never erases it. Escape bytes are not
+    mirrored to serial.
+  - New syscalls: `poll` (7) for stdin readiness + timeout
+    sleeping, `nanosleep` (35), and raw single-key stdin: `read`
+    of exactly one byte on fd 0 returns one key immediately
+    (no echo, no line buffering; Ctrl+C arrives as 3).
+- `lunarbox` applets (all exit on `q`/Ctrl+C back to the prompt):
+  `cmatrix`, `cowsay [text]` (default "lunarpsd is the best
+  operating system ever"), `moonsay`, `sl [--lunar]`, `figlet`,
+  `lolcat`, `pipes`, `donut` (fixed-point torus: Bhaskara
+  sin/cos in Q10, int64 math only, zero FPU), `stars`
+  (integer 3D warp field), `htop` and `fastfetch`. Timing comes
+  from `poll` timeouts, so no applet ever blocks the shell.
+- `gen_repo.py` now packages **every** applet from
+  `lunarbox --list` (so new toys can never be forgotten),
+  `cmatrix`/`pipes`/`donut`/`stars`/`sl`/`figlet`/`lolcat`/
+  `cowsay`/`moonsay` are `games`, `htop`/`fastfetch` are `core`:
+  110,134 packages in REPO.DB (7,048,576 bytes).
+- Gate: install + run `cmatrix` (screendump: 11,987 Earthshine
+  px below the bar), `cowsay`, `sl`, `donut` (screendump: 20,490
+  themed art px), `fastfetch`, `htop`, `moonsay`; `q` exits each
+  animation with the prompt back; all regression suites re-run
+  green; every session 0 triple faults / 0 exceptions.
+
 ## Global constraints (all milestones)
 
-- Name/version: `LunarPSD`, kernel `Vezer 0.6.1-vezer`
+- Name/version: `LunarPSD`, kernel `Vezer 0.6.2-vezer`
 - Identity: Lunar theme — Deep Space Void `#07090D` background,
   Regolith Silver `#E2E8F0` text, Crater Slate `#475569`
   borders/muted labels, Earthshine Cyan `#38BDF8` accent and

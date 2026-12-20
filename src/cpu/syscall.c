@@ -98,10 +98,34 @@ static void console_putc(char c)
     shell_print(s);
 }
 
+/* Kernel-context sleep on the PIT clock (interrupts on so the timer
+ * and keyboard IRQs can nest on the current stack). */
+static void sleep_ms(uint64_t ms)
+{
+    if (ms == 0)
+        return;
+    uint64_t until = pit_ticks() + (ms + 9) / 10;
+    __asm__ volatile ("sti");
+    while (pit_ticks() < until)
+        __asm__ volatile ("hlt");
+    __asm__ volatile ("cli");
+}
+
 static int64_t stdin_read(struct process *proc, uint64_t buf, uint64_t count)
 {
     if (count == 0)
         return 0;
+    if (count == 1) {
+        /* Raw single key (interactive TTY applets): no echo, no
+         * line buffering. Ctrl+C arrives as the value 3. */
+        __asm__ volatile ("sti");
+        int key = keyboard_getkey();
+        __asm__ volatile ("cli");
+        char c = (char)(key & 0xFF);
+        if (copy_to_user(&proc->uvm, buf, &c, 1) != 0)
+            return -EFAULT;
+        return 1;
+    }
     if (count > 256)
         count = 256;
     char line[256];
@@ -332,6 +356,67 @@ static uint64_t sys_arch_prctl(struct process *proc, uint64_t code,
     return err(EINVAL);
 }
 
+struct pollfd_user {
+    int fd;
+    short events;
+    short revents;
+};
+
+#define POLLIN 0x0001
+
+static uint64_t sys_poll(struct process *proc, uint64_t fds_ptr,
+                         uint64_t nfds, uint64_t timeout_ms)
+{
+    if (nfds > 16)
+        return err(EINVAL);
+    struct pollfd_user fds[16];
+    if (nfds > 0 &&
+        copy_from_user(&proc->uvm, fds, fds_ptr, (size_t)nfds * sizeof(fds[0])) != 0)
+        return err(EFAULT);
+
+    int64_t timeout = (int64_t)timeout_ms;
+    uint64_t deadline = timeout > 0 ? pit_ticks() + ((uint64_t)timeout + 9) / 10 : 0;
+    int ready = 0;
+    __asm__ volatile ("sti");
+    for (;;) {
+        ready = 0;
+        for (uint64_t i = 0; i < nfds; i++) {
+            fds[i].revents = 0;
+            if (fds[i].fd == 0 && keyboard_pending()) {
+                fds[i].revents = POLLIN;
+                ready++;
+            } else if (fds[i].fd >= 3 && fd_of(proc, (uint64_t)fds[i].fd) >= 0) {
+                fds[i].revents = POLLIN; /* files are always ready */
+                ready++;
+            }
+        }
+        if (ready || timeout == 0 || (timeout > 0 && pit_ticks() >= deadline))
+            break;
+        __asm__ volatile ("hlt");
+    }
+    __asm__ volatile ("cli");
+
+    if (nfds > 0 &&
+        copy_to_user(&proc->uvm, fds_ptr, fds, (size_t)nfds * sizeof(fds[0])) != 0)
+        return err(EFAULT);
+    return (uint64_t)ready;
+}
+
+static uint64_t sys_nanosleep(struct process *proc, uint64_t req_ptr, uint64_t rem_ptr)
+{
+    (void)rem_ptr;
+    int64_t ts[2] = {0, 0}; /* { seconds, nanoseconds } */
+    if (copy_from_user(&proc->uvm, ts, req_ptr, sizeof(ts)) != 0)
+        return err(EFAULT);
+    if (ts[0] < 0 || ts[1] < 0)
+        return err(EINVAL);
+    uint64_t ms = (uint64_t)ts[0] * 1000u + (uint64_t)ts[1] / 1000000u;
+    if (ms > 60000)
+        ms = 60000;
+    sleep_ms(ms);
+    return 0;
+}
+
 static uint64_t sys_sysinfo(struct process *proc, uint64_t info_ptr)
 {
     uint8_t info[112];
@@ -494,6 +579,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2,
     case 1:   return sys_write(proc, a1, a2, a3);
     case 3:   return sys_close(proc, a1);
     case 5:   return sys_fstat(proc, a1, a2);
+    case 7:   return sys_poll(proc, a1, a2, a3);
     case 9:   return sys_mmap(proc, a1, a2, a3, a4, a5, a6);
     case 10:  return 0; /* mprotect: everything is already user RW */
     case 11:  return 0; /* munmap: frames are reclaimed at exit       */
@@ -503,6 +589,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2,
     case 16:  return err(ENOTTY);
     case 20:  return sys_writev(proc, a1, a2, a3);
     case 24:  return 0; /* sched_yield */
+    case 35:  return sys_nanosleep(proc, a1, a2);
     case 99:  return sys_sysinfo(proc, a1);
     case 39:  return 1; /* getpid */
     case 102: case 104: case 107: case 108: case 110: return 0; /* uid/gid/pid */

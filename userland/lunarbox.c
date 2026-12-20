@@ -1969,35 +1969,6 @@ static int a_box(int argc, char **argv)
     return 0;
 }
 
-static int a_cowsay(int argc, char **argv)
-{
-    char text[128];
-    int n = 0;
-    for (int i = 1; i < argc && n < 118; i++) {
-        if (i > 1) text[n++] = ' ';
-        for (const char *s = argv[i]; *s && n < 118; s++)
-            text[n++] = *s;
-    }
-    text[n] = '\0';
-    out_char(' ');
-    for (int i = 0; i < n + 2; i++)
-        out_char('_');
-    out_char('\n');
-    out_str("< ");
-    out_str(text);
-    out_line(" >");
-    out_char(' ');
-    for (int i = 0; i < n + 2; i++)
-        out_char('-');
-    out_char('\n');
-    out_line("        \\   ^__^");
-    out_line("         \\  (oo)\\_______");
-    out_line("            (__)\\       )\\/\\");
-    out_line("                ||----w |");
-    out_line("                ||     ||");
-    return 0;
-}
-
 static int a_fortune(int argc, char **argv)
 {
     static const char *const fortunes[] = {
@@ -2656,6 +2627,525 @@ static int a_starmap(int argc, char **argv)
     return 0;
 }
 
+/* --- applets: TTY fun & eye candy ------------------------------------ */
+
+#define SYS_POLL 7
+#define SYS_NANOSLEEP 35
+
+struct pollfd_t {
+    int fd;
+    short events;
+    short revents;
+};
+
+static int key_poll(int timeout_ms)
+{
+    struct pollfd_t p = {0, 1, 0};
+    return syscall3(SYS_POLL, (long)&p, 1, timeout_ms) > 0;
+}
+
+static int read_key(void)
+{
+    char c;
+    if (syscall3(SYS_READ, 0, (long)&c, 1) != 1)
+        return -1;
+    return (unsigned char)c;
+}
+
+/* Returns 1 for q / Ctrl+C (consuming it), 0 otherwise. */
+static int quit_pressed(int timeout_ms)
+{
+    if (!key_poll(timeout_ms))
+        return 0;
+    int k = read_key();
+    return k == 'q' || k == 'Q' || k == 3;
+}
+
+static void ansi_color(int code)
+{
+    out_str("\x1b[");
+    out_num(code);
+    out_char('m');
+}
+
+static void ansi_at(int row, int col)
+{
+    out_str("\x1b[");
+    out_num(row);
+    out_char(';');
+    out_num(col);
+    out_char('H');
+}
+
+static void ansi_clear(void)
+{
+    out_str("\x1b[2J\x1b[H");
+}
+
+static void ansi_reset(void)
+{
+    out_str("\x1b[0m");
+}
+
+#define TTY_W 80
+#define TTY_H 24
+
+static int a_cmatrix(int argc, char **argv)
+{
+    static int head[TTY_W];
+    static int speed[TTY_W];
+    rnd_seed(argc);
+    for (int i = 0; i < TTY_W; i++) {
+        head[i] = -(int)(rnd() % TTY_H);
+        speed[i] = 1 + (int)(rnd() % 2);
+    }
+    ansi_clear();
+    int frame = 0;
+    while (!quit_pressed(60)) {
+        for (int x = 0; x < TTY_W; x++) {
+            if (frame % speed[x] != 0)
+                continue;
+            int y = head[x];
+            if (y >= 0 && y < TTY_H) {
+                ansi_at(y + 1, x + 1);
+                ansi_color(36); /* Earthshine Cyan */
+                out_char((char)('!' + rnd() % 93));
+            }
+            if (y - 8 >= 0 && y - 8 < TTY_H) {
+                ansi_at(y - 8 + 1, x + 1);
+                ansi_color(90); /* Crater Slate fade */
+                out_char(' ');
+            }
+            head[x]++;
+            if (head[x] > TTY_H + 8)
+                head[x] = -(int)(rnd() % TTY_H);
+        }
+        frame++;
+    }
+    ansi_reset();
+    ansi_clear();
+    return 0;
+}
+
+static int a_pipes(int argc, char **argv)
+{
+    rnd_seed(argc);
+    ansi_clear();
+    int x = TTY_W / 2, y = TTY_H / 2, dir = 0;
+    static const int colors[] = {36, 37, 33, 90};
+    int drawn = 0;
+    while (!quit_pressed(40)) {
+        for (int step = 0; step < 24; step++) {
+            if (rnd() % 6 == 0)
+                dir = (int)(rnd() % 4);
+            int nx = x + ((dir == 0) - (dir == 1)) * 2;
+            int ny = y + ((dir == 2) - (dir == 3));
+            if (nx < 1) nx = 1;
+            if (nx > TTY_W - 1) nx = TTY_W - 1;
+            if (ny < 1) ny = 1;
+            if (ny > TTY_H) ny = TTY_H;
+            ansi_at(y, x);
+            ansi_color(colors[rnd() % 4]);
+            if (nx != x)
+                out_char('-');
+            else
+                out_char('|');
+            x = nx;
+            y = ny;
+            drawn++;
+            if (drawn % 400 == 0)
+                ansi_clear();
+        }
+    }
+    ansi_reset();
+    ansi_clear();
+    return 0;
+}
+
+struct star3d {
+    int x, y, z, px, py;
+};
+
+static int a_stars(int argc, char **argv)
+{
+    enum { COUNT = 90 };
+    static struct star3d s[COUNT];
+    rnd_seed(argc);
+    for (int i = 0; i < COUNT; i++) {
+        s[i].x = (int)(rnd() % 2001) - 1000;
+        s[i].y = (int)(rnd() % 2001) - 1000;
+        s[i].z = (int)(rnd() % 960) + 64;
+        s[i].px = s[i].py = -1;
+    }
+    ansi_clear();
+    while (!quit_pressed(50)) {
+        for (int i = 0; i < COUNT; i++) {
+            if (s[i].px >= 0) {
+                ansi_at(s[i].py + 1, s[i].px + 1);
+                out_char(' ');
+            }
+            s[i].z -= 24;
+            if (s[i].z < 64) {
+                s[i].x = (int)(rnd() % 2001) - 1000;
+                s[i].y = (int)(rnd() % 2001) - 1000;
+                s[i].z = 1024;
+                s[i].px = -1;
+                continue;
+            }
+            int sx = 40 + s[i].x * 32 / s[i].z;
+            int sy = 12 + s[i].y * 32 / s[i].z;
+            if (sx < 0 || sx >= TTY_W || sy < 0 || sy >= TTY_H) {
+                s[i].px = -1;
+                continue;
+            }
+            ansi_at(sy + 1, sx + 1);
+            ansi_color(s[i].z > 700 ? 90 : s[i].z > 350 ? 36 : 97);
+            out_char(s[i].z > 700 ? '.' : s[i].z > 350 ? '+' : '*');
+            s[i].px = sx;
+            s[i].py = sy;
+        }
+    }
+    ansi_reset();
+    ansi_clear();
+    return 0;
+}
+
+/* Fixed-point trigonometry (Bhaskara), no FPU. Angles are Q10 over
+ * the full circle (0..6433), results Q10. */
+static int isin(int angle)
+{
+    int x = angle % 6434;
+    if (x < 0)
+        x += 6434;
+    int sign = 1;
+    if (x > 3217) {
+        x -= 3217;
+        sign = -1;
+    }
+    long num = (long)16 * x * (3217 - x);
+    long den = 5L * 3217 * 3217 - 4L * x * (3217 - x);
+    return sign * (int)(num * 1024 / den);
+}
+
+static int icos(int angle)
+{
+    return isin(angle + 1608);
+}
+
+static int a_donut(int argc, char **argv)
+{
+    (void)argv;
+    (void)argc;
+    int A = 0, B = 0;
+    static char cells[TTY_W * TTY_H];
+    static long zbuf[TTY_W * TTY_H];
+    while (1) {
+        for (int i = 0; i < TTY_W * TTY_H; i++) {
+            cells[i] = ' ';
+            zbuf[i] = 0;
+        }
+        for (int j = 0; j < 6283; j += 90) {
+            int d = icos(j), f = isin(j);
+            for (int i = 0; i < 6283; i += 25) {
+                int c = isin(i), l = icos(i);
+                int e = isin(A), g = icos(A), m = icos(B), n = isin(B);
+                int h = d + 2 * 1024;
+                long ch = (long)c * h >> 10;
+                long denom = (ch * e >> 10) + ((long)f * g >> 10) + 5 * 1024;
+                if (denom <= 0)
+                    continue;
+                long D = (1024L * 1024 * 1024) / denom; /* 1/denom, Q20 */
+                long t = (ch * g >> 10) - ((long)f * e >> 10);
+                long lh = (long)l * h >> 10;
+                long lhm = lh * m >> 10;
+                long tn = t * n >> 10;
+                long diff = lhm - tn;
+                long x = 40 + (30 * ((D * diff) >> 20) >> 10);
+                long lhn = lh * n >> 10;
+                long tm = t * m >> 10;
+                long y = 12 + (15 * ((D * (lhn + tm)) >> 20) >> 10);
+                if (x < 1 || x >= TTY_W || y < 1 || y >= TTY_H)
+                    continue;
+                long o = x + TTY_W * y;
+                long N = 8 * ((((long)f * e >> 10) - (ch * d >> 10)) * m >> 10)
+                         - 8 * ((long)c * d >> 10) * e
+                         - 8 * ((long)f * g >> 10)
+                         - 8 * ((long)l * d >> 10) * n;
+                N >>= 10;
+                if (D > zbuf[o]) {
+                    zbuf[o] = D;
+                    int idx = (int)(N > 0 ? N : 0);
+                    if (idx > 11)
+                        idx = 11;
+                    cells[o] = ".,-~:;=!*#$@"[idx];
+                }
+            }
+        }
+        ansi_at(1, 1);
+        for (int y = 0; y < TTY_H; y++) {
+            ansi_color(y < 12 ? 36 : 90);
+            for (int x = 0; x < TTY_W; x++)
+                out_char(cells[y * TTY_W + x]);
+            out_char('\n');
+        }
+        A += 60;
+        B += 30;
+        if (quit_pressed(50))
+            break;
+    }
+    ansi_reset();
+    ansi_clear();
+    return 0;
+}
+
+static int a_htop(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    unsigned char info[112];
+    unsigned int eax, ebx, ecx, edx;
+    while (1) {
+        syscall2(SYS_SYSINFO, (long)info, 0);
+        long uptime, totalram = 0, freeram = 0;
+        k_memcpy(&uptime, info, 8);
+        k_memcpy(&totalram, info + 32, 8);
+        k_memcpy(&freeram, info + 40, 8);
+
+        ansi_clear();
+        ansi_color(36);
+        out_line("  LunarPSD htop  (Vezer kernel, Ring 3)");
+        ansi_color(33);
+        out_line("  --------------------------------");
+        ansi_color(37);
+        out_str("  Tasks:   1 running  (lunar-sh)          Uptime: ");
+        out_num(uptime); out_line(" s");
+        out_str("  Memory:  ");
+        out_num((totalram - freeram) >> 20);
+        out_str(" MiB used of ");
+        out_num(totalram >> 20);
+        out_line(" MiB");
+        out_str("  Free:    ");
+        out_num(freeram >> 10);
+        out_line(" KiB");
+        ansi_color(33);
+        out_line("  --------------------------------");
+        ansi_color(37);
+        out_str("  CPU:     ");
+        eax = 0; ebx = 0; ecx = 0; edx = 0;
+        __asm__ volatile ("cpuid" : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
+        char vendor[13];
+        k_memcpy(vendor, &ebx, 4); k_memcpy(vendor + 4, &edx, 4); k_memcpy(vendor + 8, &ecx, 4);
+        vendor[12] = 0;
+        out_line(vendor);
+        ansi_color(90);
+        out_line("  q / Ctrl+C: quit");
+        if (quit_pressed(500))
+            break;
+    }
+    ansi_reset();
+    ansi_clear();
+    return 0;
+}
+
+static int a_fastfetch(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    unsigned char info[112];
+    syscall2(SYS_SYSINFO, (long)info, 0);
+    long uptime, totalram = 0, freeram = 0;
+    k_memcpy(&uptime, info, 8);
+    k_memcpy(&totalram, info + 32, 8);
+    k_memcpy(&freeram, info + 40, 8);
+    long heap_kib = 0;
+    (void)heap_kib;
+
+    ansi_color(36);
+    out_line("        .        user@lunarpsd");
+    ansi_color(90);
+    out_line("       / \\       ------------");
+    ansi_color(37);
+    out_str("      /   \\      OS:      LunarPSD 0.6.2 (Plain Standing Distro)\n");
+    out_str("     /     \\     Kernel:  Vezer 0.6.2-vezer x86_64\n");
+    ansi_color(33);
+    out_str("    /  . .  \\    Uptime:  ");
+    out_num(uptime); out_line(" s");
+    ansi_color(37);
+    out_str("   /  . @ .  \\   Memory:  ");
+    out_num((totalram - freeram) >> 20);
+    out_str(" MiB / ");
+    out_num(totalram >> 20); out_line(" MiB");
+    ansi_color(90);
+    out_str("  /  .  .  .  \\  Shell:   lunar-sh (built-in)\n");
+    out_str(" /             \\ Editor:  edit (modal framebuffer)\n");
+    ansi_color(36);
+    out_line("                 For the full Lunar emblem run: flaner");
+    ansi_reset();
+    return 0;
+}
+
+static int a_figlet(int argc, char **argv)
+{
+    if (argc < 2) {
+        out_line("usage: figlet <text>");
+        return 1;
+    }
+    for (int row = 0; row < 5; row++) {
+        for (int i = 1; i < argc; i++) {
+            if (i > 1)
+                out_char(' ');
+            for (const char *s = argv[i]; *s; s++) {
+                int fi = font_index(*s);
+                if (fi < 0)
+                    continue;
+                const char *g = font3x5[fi][row];
+                for (int c = 0; c < 3; c++) {
+                    out_char(g[c]);
+                    out_char(g[c]);
+                }
+                out_char(' ');
+            }
+        }
+        out_char('\n');
+    }
+    return 0;
+}
+
+static int a_lolcat(int argc, char **argv)
+{
+    if (load_text(argc, argv, 2) < 0)
+        return 1;
+    static const int rainbow[] = {31, 33, 32, 36, 34, 35};
+    for (int i = 0; i < g_in_len; i++) {
+        if (g_in[i] == '\n') {
+            out_char('\n');
+            continue;
+        }
+        ansi_color(rainbow[(i / 4) % 6]);
+        out_char(g_in[i]);
+    }
+    ansi_reset();
+    return 0;
+}
+
+static int a_cowsay(int argc, char **argv)
+{
+    char text[128];
+    const char *default_text = "lunarpsd is the best operating system ever";
+    int n = 0;
+    if (argc < 2) {
+        for (const char *s = default_text; *s; s++)
+            text[n++] = *s;
+    } else {
+        for (int i = 1; i < argc && n < 120; i++) {
+            if (i > 1)
+                text[n++] = ' ';
+            for (const char *s = argv[i]; *s && n < 120; s++)
+                text[n++] = *s;
+        }
+    }
+    text[n] = '\0';
+    out_char(' ');
+    for (int i = 0; i < n + 2; i++)
+        out_char('_');
+    out_char('\n');
+    out_str("< ");
+    out_str(text);
+    out_line(" >");
+    out_char(' ');
+    for (int i = 0; i < n + 2; i++)
+        out_char('-');
+    out_char('\n');
+    out_line("        \\   ^__^");
+    out_line("         \\  (oo)\\_______");
+    out_line("            (__)\\       )\\/\\");
+    out_line("                ||----w |");
+    out_line("                ||     ||");
+    return 0;
+}
+
+static int a_moonsay(int argc, char **argv)
+{
+    char text[128];
+    const char *default_text = "the moon is watching over LunarPSD";
+    int n = 0;
+    if (argc < 2) {
+        for (const char *s = default_text; *s; s++)
+            text[n++] = *s;
+    } else {
+        for (int i = 1; i < argc && n < 120; i++) {
+            if (i > 1)
+                text[n++] = ' ';
+            for (const char *s = argv[i]; *s && n < 120; s++)
+                text[n++] = *s;
+        }
+    }
+    text[n] = '\0';
+    out_char(' ');
+    for (int i = 0; i < n + 2; i++)
+        out_char('_');
+    out_char('\n');
+    out_str("< ");
+    out_str(text);
+    out_line(" >");
+    out_char(' ');
+    for (int i = 0; i < n + 2; i++)
+        out_char('-');
+    out_char('\n');
+    out_line("     \\   _..._");
+    out_line("      \\ .::::.  `.");
+    out_line("        :::::::   ");
+    out_line("        :::::::   ");
+    out_line("        '::::'    ");
+    out_line("          `--'    ");
+    return 0;
+}
+
+static const char *const train[7] = {
+    "      ====        ________                ___________ ",
+    "  _D _|  |_______/        \\__I_I_____===__|_________| ",
+    "   |(_)---  |   H\\________/ |   |        =|___ ___|   ",
+    "   /     |  |   H  |  |     |   |         ||_| |_||   ",
+    "  |      |  |   H  |__--------------------| [___] |   ",
+    "  | ________|___H__/__|_____/[][]~\\_______|       |   ",
+    "  |/ |   |-----------I_____I [][] []  D   |=======|__ ",
+};
+
+static const char *const rocket[7] = {
+    "           /\\        ",
+    "          /  \\       ",
+    "         /    \\      ",
+    "        |      |     ",
+    "       /|      |\\    ",
+    "      / |      | \\   ",
+    "     /__|______|__\\  ",
+};
+
+static int a_sl(int argc, char **argv)
+{
+    int lunar = (argc > 1 && k_strncmp(argv[1], "--lunar", 7) == 0);
+    const char *const *art = lunar ? rocket : train;
+    ansi_clear();
+    for (int offset = 0; offset < TTY_W + 30; offset += 4) {
+        for (int row = 0; row < 7; row++) {
+            ansi_at(row + 8, 1);
+            ansi_color(row < 3 ? 36 : 37);
+            for (int i = 0; i < offset && i < TTY_W; i++)
+                out_char(' ');
+            int col = offset;
+            for (const char *s = art[row]; *s && col < TTY_W; s++, col++)
+                out_char(*s);
+            ansi_color(0);
+        }
+        out_str("\x1b[26;1H");
+        if (quit_pressed(40))
+            break;
+    }
+    ansi_reset();
+    ansi_clear();
+    return 0;
+}
+
 /* --- dispatch ------------------------------------------------------- */
 
 struct applet {
@@ -2707,6 +3197,11 @@ static const struct applet applets[] = {
     /* flagship extras */
     {"tree", a_tree}, {"crc32", a_crc32}, {"maze", a_maze}, {"bf", a_bf},
     {"forth", a_forth}, {"gravity", a_gravity}, {"starmap", a_starmap},
+    /* TTY fun & eye candy */
+    {"cmatrix", a_cmatrix}, {"moonsay", a_moonsay}, {"sl", a_sl},
+    {"figlet", a_figlet}, {"lolcat", a_lolcat}, {"pipes", a_pipes},
+    {"donut", a_donut}, {"stars", a_stars}, {"htop", a_htop},
+    {"fastfetch", a_fastfetch},
 };
 
 #define APPLET_COUNT (sizeof(applets) / sizeof(applets[0]))

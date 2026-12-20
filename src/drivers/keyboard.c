@@ -86,6 +86,11 @@ int keyboard_getkey(void)
     return key;
 }
 
+int keyboard_pending(void)
+{
+    return buffer_head != buffer_tail;
+}
+
 int keyboard_trygetkey(int *key)
 {
     if (buffer_head == buffer_tail)
