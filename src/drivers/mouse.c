@@ -1,6 +1,7 @@
 #include "mouse.h"
 #include "framebuffer.h"
 #include "keyboard.h"
+#include "serial.h"
 #include "../cpu/io.h"
 #include "../cpu/idt.h"
 #include "../cpu/pic.h"
@@ -44,15 +45,20 @@ static uint8_t mouse_read(void)
 static void mouse_irq_handler(struct interrupt_frame *frame)
 {
     (void)frame;
+    /* ps2_irq_dispatch() reads the 8042 status first: it returns
+     * unless data is ready (bit 0) and routes the byte to the mouse
+     * only when it is auxiliary data (bit 5), so keyboard bytes are
+     * never decoded as mouse bytes (and vice versa). */
     ps2_irq_dispatch();
 }
 
 void mouse_handle_byte(uint8_t data)
 {
-    /* Byte 0 of a PS/2 packet always has bit 3 set. If we are at a
-     * packet boundary and it is clear, a byte was dropped: skip it
-     * so X/Y are never assembled from misaligned bytes. */
-    if (packet_index == 0 && (data & 0x08) == 0)
+    /* Byte 0 of a PS/2 packet always has bit 3 set and the overflow
+     * bits (6, 7) clear. At a packet boundary anything else is a
+     * stray/desynced byte (dropped byte, ACK, ...): discard it and
+     * stay at the boundary so X/Y are never assembled misaligned. */
+    if (packet_index == 0 && (((data & 0x08) == 0) || ((data & 0xC0) != 0)))
         return;
 
     packet[packet_index++] = data;
@@ -81,6 +87,14 @@ void mouse_handle_byte(uint8_t data)
 
     mouse_buttons = packet[0] & 0x07;
     mouse_dirty = 1;
+
+    /* Log the first few decoded packets so the stream can be
+     * verified: dx/dy must be non-zero for real movement. */
+    static int logged;
+    if (logged < 5 && (dx != 0 || dy != 0)) {
+        serial_printf("mouse: pkt btn=%x dx=%d dy=%d\n", mouse_buttons, dx, dy);
+        logged++;
+    }
 }
 
 int mouse_consume_dirty(void)
@@ -109,9 +123,15 @@ void mouse_init(void)
     outb(0x60, config);
 
     mouse_write(0xF6); /* set defaults */
-    (void)mouse_read();
+    (void)mouse_read(); /* ACK 0xFA */
     mouse_write(0xF4); /* enable data reporting */
-    (void)mouse_read();
+    (void)mouse_read(); /* ACK 0xFA */
+
+    /* The ACK may have left extra bytes queued; flush them so the
+     * first IRQ 12 byte is byte 0 of a real packet. */
+    while (inb(0x64) & 0x01)
+        (void)inb(0x60);
+    packet_index = 0;
 
     irq_register_handler(12, mouse_irq_handler);
     pic_set_mask(2, 0);  /* master cascade for the slave PIC */
