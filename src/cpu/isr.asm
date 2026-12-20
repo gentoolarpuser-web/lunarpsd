@@ -102,6 +102,17 @@ interrupt_common:
 
     movq %rsp, %rdi               /* frame pointer argument */
     movq 120(%rdi), %rax          /* frame->vector */
+
+    /* Interrupted Ring 3? Then the user page tables are active:
+     * switch to the kernel ones for the handler. They are restored
+     * right before iretq. */
+    movq 144(%rdi), %rdx          /* frame->cs */
+    testq $3, %rdx
+    jz .Lkernel_cr3
+    movq kernel_cr3(%rip), %rdx
+    movq %rdx, %cr3
+.Lkernel_cr3:
+
     movq %rsp, %rbp
     andq $-16, %rsp               /* SysV stack alignment for the call */
     cmpq $32, %rax
@@ -126,9 +137,19 @@ interrupt_common:
     popq %rbx
     popq %rdx
     popq %rcx
+    /* Stack now: [rax][vector][error][rip][cs][rflags][rsp][ss].
+     * RAX is still saved, so it can be used as scratch. */
+    testq $3, 32(%rsp)            /* returning to Ring 3? */
+    jz .Lkernel_iret
+    movq user_cr3(%rip), %rax
+    movq %rax, %cr3
+.Lkernel_iret:
     popq %rax
     addq $16, %rsp                /* drop vector + error_code */
     iretq
+
+    .extern kernel_cr3
+    .extern user_cr3
 
     .section .rodata
     .align 8

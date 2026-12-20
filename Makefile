@@ -13,6 +13,13 @@ INITRD  := initrd.tar
 LUNAR_ISO := lunarpsd.iso
 ROOTFS_FILES := $(shell find rootfs -type f 2>/dev/null | sort)
 
+# Linux x86_64 test binaries (no libc), packed into /bin of the initrd.
+USERLAND_CFLAGS := -O2 -ffreestanding -static -nostdlib -no-pie \
+                  -fno-stack-protector -fno-builtin \
+                  -fno-asynchronous-unwind-tables
+USERLAND_SRCS := $(wildcard userland/*.c)
+USERLAND_BINS := $(patsubst userland/%.c,rootfs/bin/%,$(USERLAND_SRCS))
+
 CFILES  := $(shell find src -name '*.c' | sort)
 HEADERS := $(shell find src -name '*.h' | sort)
 AFILES  := $(shell find src -name '*.asm' | sort)
@@ -41,7 +48,11 @@ build/%.ao: src/%.asm
 
 initrd: $(INITRD)
 
-$(INITRD): $(ROOTFS_FILES)
+rootfs/bin/%: userland/%.c
+	@mkdir -p rootfs/bin
+	$(CC) $(USERLAND_CFLAGS) -o $@ $<
+
+$(INITRD): $(ROOTFS_FILES) $(USERLAND_BINS)
 	tar --sort=name --owner=0 --group=0 --numeric-owner \
 	    --mtime='@1735689600' -cf $@ -C rootfs .
 
@@ -57,4 +68,4 @@ run: iso
 	qemu-system-x86_64 $(QEMU_FLAGS)
 
 clean:
-	rm -rf build $(ISO) $(INITRD) $(LUNAR_ISO)
+	rm -rf build $(ISO) $(INITRD) $(LUNAR_ISO) rootfs/bin

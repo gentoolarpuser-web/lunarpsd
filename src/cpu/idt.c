@@ -2,7 +2,10 @@
 #include "gdt.h"
 #include "pic.h"
 #include "../kernel/panic.h"
+#include "../kernel/shell.h"
 #include "../kernel/string.h"
+#include "syscall.h"
+#include "../drivers/serial.h"
 #include <stddef.h>
 
 struct idt_entry {
@@ -42,6 +45,25 @@ void irq_dispatcher(struct interrupt_frame *frame)
 
 void exception_handler(struct interrupt_frame *frame)
 {
+    /* A fault in Ring 3 kills only the process; the kernel itself
+     * must never panic because of a user program. */
+    if ((frame->cs & 3) == 3) {
+        __asm__ volatile ("cli");
+        uint64_t cr2;
+        __asm__ volatile ("movq %%cr2, %0" : "=r"(cr2));
+        shell_print("process killed: exception ");
+        shell_print_dec(frame->vector);
+        shell_print(" rip ");
+        shell_print_hex(frame->rip);
+        shell_print(" err ");
+        shell_print_hex(frame->error_code);
+        shell_print(" cr2 ");
+        shell_print_hex(cr2);
+        shell_println("");
+        user_exit(139);
+    }
+    {
+    }
     panic_exception(frame);
 }
 

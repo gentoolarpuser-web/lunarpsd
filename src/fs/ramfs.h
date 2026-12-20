@@ -53,6 +53,11 @@ int ramfs_write(struct ramfs_node *cwd, const char *path,
                 const void *data, uint64_t size);
 int ramfs_write_node(struct ramfs_node *node, const void *data, uint64_t size);
 
+/* Write at an offset, growing the file (gap bytes are zeroed).
+ * Used by the Linux-compat write() syscall on file descriptors. */
+int ramfs_write_at(struct ramfs_node *node, uint64_t offset,
+                   const void *data, uint64_t len);
+
 /* Delete a file or an empty directory. */
 int ramfs_delete(struct ramfs_node *cwd, const char *path);
 

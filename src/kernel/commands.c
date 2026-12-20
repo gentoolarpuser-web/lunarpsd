@@ -15,6 +15,7 @@
 #include "flaner.h"
 #include "life.h"
 #include "calc.h"
+#include "process.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -42,6 +43,7 @@ static void print_help(void)
     shell_println("  flaner              LunarPSD system fetch");
     shell_println("  life                Conway's Game of Life (space/r/q)");
     shell_println("  calc <expr>         integer math (dec/hex, + - * / % ())");
+    shell_println("  exec <path> [args]  run a static Linux x86_64 ELF from ramfs");
     shell_println("  peek <hex_addr>     read 64 bits at an address");
     shell_println("  glyph <0-6>         light N of the 6 Glyph segments");
     shell_println("  panic               trigger the panic screen");
@@ -491,6 +493,59 @@ static void do_stat(const char *arg)
     }
 }
 
+static void do_exec(const char *arg)
+{
+    char path[128];
+    char *argv[8];
+    int argc = 0;
+    const char *p = arg;
+
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (*p == '\0') {
+        shell_println("usage: exec <path> [args...]");
+        return;
+    }
+    uint32_t n = 0;
+    while (*p && *p != ' ' && *p != '\t') {
+        if (n >= sizeof(path) - 1) {
+            shell_println("exec: path too long");
+            return;
+        }
+        path[n++] = *p++;
+    }
+    path[n] = '\0';
+
+    static char args_storage[8][64];
+    while (*p && argc < 8) {
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p == '\0')
+            break;
+        uint32_t m = 0;
+        while (*p && *p != ' ' && *p != '\t' && m < sizeof(args_storage[0]) - 1)
+            args_storage[argc][m++] = *p++;
+        args_storage[argc][m] = '\0';
+        argv[argc] = args_storage[argc];
+        argc++;
+    }
+
+    struct ramfs_node *node = ramfs_resolve(shell_cwd(), path);
+    if (!node) {
+        fs_error("exec", path, RAMFS_ENOENT);
+        return;
+    }
+    if (ramfs_is_dir(node)) {
+        fs_error("exec", path, RAMFS_EISDIR);
+        return;
+    }
+
+    int code = user_exec(node, path, argv, argc);
+    shell_print("process exited with code ");
+    shell_print_dec((uint64_t)code);
+    shell_println("");
+}
+
 static void do_calc(const char *arg)
 {
     if (arg[0] == '\0') {
@@ -555,7 +610,7 @@ void commands_execute(const char *line)
     } else if (strcmp(cmd, "clear") == 0) {
         shell_clear();
     } else if (strcmp(cmd, "uname") == 0) {
-        shell_println("Vezer 0.4.0-vezer x86_64");
+        shell_println("Vezer 0.5.0-vezer x86_64");
     } else if (strcmp(cmd, "cpuinfo") == 0) {
         print_cpuinfo();
     } else if (strcmp(cmd, "meminfo") == 0) {
@@ -590,6 +645,8 @@ void commands_execute(const char *line)
         print_pmm_heap_stats();
     } else if (strcmp(cmd, "flaner") == 0) {
         flaner_print();
+    } else if (strcmp(cmd, "exec") == 0) {
+        do_exec(arg);
     } else if (strcmp(cmd, "life") == 0) {
         life_run();
     } else if (strcmp(cmd, "calc") == 0) {
@@ -600,6 +657,12 @@ void commands_execute(const char *line)
     } else if (strcmp(cmd, "reboot") == 0) {
         do_reboot();
     } else {
+        /* Direct execution: a path to an executable file runs it. */
+        struct ramfs_node *node = ramfs_resolve(shell_cwd(), cmd);
+        if (node && ramfs_is_file(node)) {
+            do_exec(line);
+            return;
+        }
         shell_print("unknown command: ");
         shell_println(cmd);
         shell_println("type 'help' for available commands");

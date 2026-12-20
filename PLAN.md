@@ -1,14 +1,14 @@
-# LunarPSD 0.3.0 (Vezer 0.3.0-vezer kernel) — Architecture & Milestone Plan
+# LunarPSD 0.5.0 (Vezer 0.5.0-vezer kernel) — Architecture & Milestone Plan
 
 LunarPSD ("Plain Standing Distro") is a minimal 64-bit
 freestanding x86_64 OS running on the Vezer kernel, in C, booted
 via GRUB (Multiboot2) on Arch/Vexel Linux and tested in QEMU.
 
-Status: **LunarPSD 0.4.0 complete — M1–M8 implemented and
-gate-verified** (see M1–M8 notes below). Tags: `v0.1.0`
+Status: **LunarPSD 0.5.0 complete — M1–M9 implemented and
+gate-verified** (see M1–M9 notes below). Tags: `v0.1.0`
 (rollback point), `v0.2.0-m5` (M5 checkpoint), `v0.2.0`,
-`v0.3.0`, `v0.4.0` (this release). Each milestone was gated in
-QEMU before the next started.
+`v0.3.0`, `v0.4.0`, `v0.5.0` (this release). Each milestone was
+gated in QEMU before the next started.
 
 ## Milestone 1 implementation notes (verified in QEMU)
 
@@ -259,9 +259,72 @@ QEMU before the next started.
   full M5 and M6 suites green at the new resolution. Every
   session: 0 triple faults / 0 exceptions.
 
+## Milestone 9 (0.5.0) — Linux x86_64 binary compatibility
+
+Goal: run unmodified, statically linked x86_64 Linux ELF binaries
+from ramfs via `exec <path> [args...]` (or `/path` directly).
+
+- **Ring 3**: GDT reordered for the syscall ABI (kernel code 0x08,
+  kernel data 0x10, user data 0x18, user code 0x20); TSS `rsp0` is
+  a dedicated 16 KiB entry stack. `IA32_STAR[47:32]` = kernel code
+  (SYSCALL CS=0x08, SS=0x10), EFER.SCE enabled, LSTAR =
+  `syscall_entry`, SFMASK clears TF/IF/DF/NT/AC. `syscall_entry`
+  saves the user RSP and all GPRs (the Linux ABI preserves every
+  register except RAX/RCX/R11), dispatches with the Linux argument
+  order (RDI/RSI/RDX/R10/R8/R9), and returns via `iretq` (SYSRET
+  was abandoned: QEMU's SYSRET leaves SS at RPL 0, which the next
+  Ring-3 return would reject).
+- **User address space** (`mm/vmm`): each process gets a private
+  PML4. The first 4 MiB are cloned identity mappings (entry code,
+  stacks) as supervisor pages; user pages anywhere else in the
+  lower half carry the USER bit. The kernel switches to the user
+  CR3 only while Ring 3 runs (`user_enter`), and back on
+  syscall/interrupt entry (ISR common path restores it before
+  `iretq`). Page-table frames and user frames are tracked and
+  returned to the PMM on exit.
+- **ELF64 loader** (`kernel/process`): ET_EXEC x86_64 only, each
+  PT_LOAD page mapped user-RW with file bytes copied and `.bss`
+  zeroed; rejects non-static/invalid images with a shell message.
+- **User stack**: 16 pages below `0x7ffffff00000`, populated with
+  Linux startup layout: argc/argv (argv[0] = path)/envp
+  (`TERM`, `HOME`, `PATH`)/auxv (`AT_PAGESZ`, `AT_RANDOM`,
+  `AT_NULL`).
+- **Syscalls** (`cpu/syscall`): read (stdin from the keyboard with
+  echo, file fds from ramfs), write (stdout/stderr to framebuffer
+  + serial, file fds append into ramfs), close, fstat (Linux
+  x86_64 `struct stat`), mmap (anonymous), brk, ioctl (-ENOTTY),
+  writev, arch_prctl (ARCH_SET_FS/GET_FS via FS_BASE MSR),
+  set_tid_address, exit_group (returns to `lunar-sh` with the
+  code), openat (ramfs, O_CREAT/O_TRUNC). Extras for real
+  binaries: mprotect/munmap, rt_sigaction/rt_sigprocmask, getpid/
+  getuid/getgid/gettid, sched_yield, set_robust_list, prlimit64,
+  and rseq → -ENOSYS. Unknown numbers → -ENOSYS. User pointers are
+  validated by walking the process page tables (`uvm_translate`)
+  before any copy, so a bad pointer returns -EFAULT rather than
+  faulting the kernel. A Ring-3 exception kills only the process
+  (prints vector/RIP/error/CR2, exit 139).
+- **Test binaries** (`userland/`, no libc, `gcc -static -nostdlib
+  -no-pie`): `hello_linux` (write + argc/argv) and
+  `file_test_linux` (openat/read /etc/motd, create + write + reopen
+  /home/from_linux.txt), packed into `/bin/` of the initrd.
+- Bugs found & fixed while gating: iretq Ring-3 frame had CS/SS
+  swapped; panic handler drew the framebuffer with the user CR3
+  still loaded (now always restores the kernel CR3); syscall exit
+  did not preserve RDI/RSI/RDX/R8/R9/R10 (the Linux ABI requires
+  all but RAX/RCX/R11); STAR halves were reversed (SYSCALL reads
+  [47:32], not [63:48]); argv was missing the path offset (argc
+  was short by one).
+- Gate: `/bin/hello_linux` → message, `argc = 1`, exit 0;
+  `/bin/file_test_linux` → motd read through openat, 43-byte file
+  written and read back (shell `cat` confirms it persisted);
+  `exec /bin/hello_linux arg1 arg2` → `argc = 3`, `argv[1] =
+  arg1`; M5 (27), M6 (19), flaner (15), life/calc (11) suites all
+  green. Every run: **0 triple faults, 0 exceptions** in the
+  `-d int,cpu_reset` logs.
+
 ## Global constraints (all milestones)
 
-- Name/version: `LunarPSD`, kernel `Vezer 0.4.0-vezer`
+- Name/version: `LunarPSD`, kernel `Vezer 0.5.0-vezer`
 - Identity: Lunar theme — Deep Space Void `#07090D` background,
   Regolith Silver `#E2E8F0` text, Crater Slate `#475569`
   borders/muted labels, Earthshine Cyan `#38BDF8` accent and

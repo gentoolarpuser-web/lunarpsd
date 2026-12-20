@@ -9,6 +9,7 @@
 #include "../cpu/idt.h"
 #include "../cpu/pic.h"
 #include "../cpu/pit.h"
+#include "../cpu/syscall.h"
 #include "../drivers/keyboard.h"
 #include "../mm/pmm.h"
 #include "../mm/heap.h"
@@ -52,6 +53,21 @@ static void halt_forever(void)
 {
     for (;;)
         __asm__ volatile ("cli; hlt");
+}
+
+/* Enable SSE/SSE2 for Ring 3: clear CR0.EM, set CR0.MP, set
+ * CR4.OSFXSR and CR4.OSXMMEXCPT. Real Linux binaries (musl,
+ * glibc) use SSE2 for ordinary string and struct copies. */
+static void sse_init(void)
+{
+    uint64_t cr0, cr4;
+    __asm__ volatile ("movq %%cr0, %0" : "=r"(cr0));
+    cr0 &= ~(1ull << 2); /* EM = 0 */
+    cr0 |= (1ull << 1);  /* MP = 1 */
+    __asm__ volatile ("movq %0, %%cr0" : : "r"(cr0));
+    __asm__ volatile ("movq %%cr4, %0" : "=r"(cr4));
+    cr4 |= (1ull << 9) | (1ull << 10); /* OSFXSR | OSXMMEXCPT */
+    __asm__ volatile ("movq %0, %%cr4" : : "r"(cr4));
 }
 
 static int bytes_all(const unsigned char *p, size_t n, unsigned char value)
@@ -134,8 +150,8 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     vezer_mb2_magic = (uint32_t)mb2_magic;
 
     serial_init();
-    serial_puts("LunarPSD 0.4.0 (Plain Standing Distro) booting on "
-                "Vezer 0.4.0-vezer\n");
+    serial_puts("LunarPSD 0.5.0 (Plain Standing Distro) booting on "
+                "Vezer 0.5.0-vezer\n");
     serial_puts("mb2 magic = ");
     serial_print_hex64((uint32_t)mb2_magic);
     serial_puts("\nmb2 info  = ");
@@ -167,7 +183,7 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     uint32_t ty = 56;
     tx = fb_draw_string(tx, ty, "LUNARPSD", FB_REGOLITH, FB_DEEP_SPACE, 3);
     (void)tx;
-    fb_draw_string(16, ty + 56, "0.4.0-vezer  x86_64", FB_REGOLITH, FB_DEEP_SPACE, 2);
+    fb_draw_string(16, ty + 56, "0.5.0-vezer  x86_64", FB_REGOLITH, FB_DEEP_SPACE, 2);
     fb_draw_string(16, ty + 92, "plain standing distro  vezer kernel",
                    FB_CRATER, FB_DEEP_SPACE, 1);
 
@@ -191,6 +207,8 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     pic_init();
     pit_init(100);
     keyboard_init();
+    sse_init();
+    syscall_init();
     serial_puts("M2 OK: GDT/TSS loaded, IDT installed, PIC remapped to "
                 "32/40, PIT 100 Hz\n");
     serial_puts("M3 OK: PS/2 keyboard on IRQ1, entering shell\n");
@@ -216,6 +234,7 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     serial_puts("M5 OK: ramfs + initrd ready\n");
     serial_puts("M6 OK: history/cursor keys, edit editor, stat/heapinfo ready\n");
     serial_puts("M7 OK: LunarPSD theme + flaner ready\n");
+    serial_puts("M9 OK: ring 3 + Linux x86_64 syscall layer ready\n");
 
     __asm__ volatile ("sti");
     shell_run();

@@ -103,6 +103,14 @@ static void panic_common(struct interrupt_frame *frame, const char *message)
 {
     __asm__ volatile ("cli");
 
+    /* The fault may have happened while a user address space was
+     * active; the panic screen needs the kernel page tables. */
+    extern uint64_t kernel_cr3;
+    if (kernel_cr3) {
+        uint64_t cr3 = kernel_cr3;
+        __asm__ volatile ("movq %0, %%cr3" : : "r"(cr3) : "memory");
+    }
+
     serial_puts("\n*** VEZER PANIC ***\n");
     if (message) {
         serial_puts(message);

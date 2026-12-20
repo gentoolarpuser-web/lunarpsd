@@ -1,0 +1,407 @@
+#include "syscall.h"
+#include "gdt.h"
+#include "../kernel/process.h"
+#include "../kernel/shell.h"
+#include "../kernel/string.h"
+#include "../fs/ramfs.h"
+#include "../drivers/keyboard.h"
+#include "../drivers/serial.h"
+#include "../mm/heap.h"
+
+/* Shared with syscall.asm and isr.asm. */
+uint64_t kernel_cr3;
+uint64_t user_cr3;
+uint64_t saved_user_rsp;
+uint64_t kernel_saved_rsp;
+
+#define MSR_EFER     0xC0000080u
+#define MSR_STAR     0xC0000081u
+#define MSR_LSTAR    0xC0000082u
+#define MSR_SFMASK   0xC0000084u
+#define MSR_FS_BASE  0xC0000100u
+
+#define EFER_SCE (1ull << 0)
+
+/* Masked on syscall entry: TF|IF|DF|NT|AC. */
+#define SFMASK_VALUE 0x44700ull
+
+#define AT_FDCWD (-100)
+#define O_WRONLY 1
+#define O_RDWR 2
+#define O_CREAT 0x40
+#define O_TRUNC 0x200
+
+#define ENOENT 2
+#define EBADF 9
+#define ENOMEM 12
+#define EFAULT 14
+#define ENODEV 19
+#define EISDIR 21
+#define EINVAL 22
+#define EMFILE 24
+#define ENOTTY 25
+#define ENOSYS 38
+
+#define MAP_ANONYMOUS 0x20
+#define ARCH_SET_FS 0x1002
+#define ARCH_GET_FS 0x1001
+
+extern char syscall_entry[];
+
+static uint64_t rdmsr(uint32_t msr)
+{
+    uint32_t lo, hi;
+    __asm__ volatile ("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
+    return ((uint64_t)hi << 32) | lo;
+}
+
+static void wrmsr(uint32_t msr, uint64_t value)
+{
+    __asm__ volatile ("wrmsr" : : "c"(msr), "a"((uint32_t)value),
+                      "d"((uint32_t)(value >> 32)));
+}
+
+void syscall_init(void)
+{
+    __asm__ volatile ("movq %%cr3, %0" : "=r"(kernel_cr3));
+
+    wrmsr(MSR_EFER, rdmsr(MSR_EFER) | EFER_SCE);
+    /* SYSCALL uses STAR[47:32]: CS = that value, SS = +8.
+     * SYSRET (unused; we return via iretq) uses STAR[63:48]:
+     * SS = +8, CS = +16.
+     * Kernel code 0x08 -> SYSCALL CS=0x08, SS=0x10 (kernel data).
+     * 0x10 in the high half -> SYSRET SS=0x18 (user data),
+     * CS=0x20 (user code). */
+    wrmsr(MSR_STAR, ((uint64_t)GDT_KERNEL_DATA << 48) |
+                    ((uint64_t)GDT_KERNEL_CODE << 32));
+    wrmsr(MSR_LSTAR, (uint64_t)(uintptr_t)syscall_entry);
+    wrmsr(MSR_SFMASK, SFMASK_VALUE);
+}
+
+static uint64_t err(int e)
+{
+    return (uint64_t)(int64_t)-e;
+}
+
+static int fd_of(struct process *proc, uint64_t fd)
+{
+    return (fd < PROCESS_MAX_FDS && proc->fds[fd].used) ? (int)fd : -1;
+}
+
+/* --- console-backed fds --- */
+
+static void console_putc(char c)
+{
+    char s[2] = {c, '\0'};
+    shell_print(s);
+}
+
+static int64_t stdin_read(struct process *proc, uint64_t buf, uint64_t count)
+{
+    if (count == 0)
+        return 0;
+    if (count > 256)
+        count = 256;
+    char line[256];
+    uint64_t n = 0;
+
+    __asm__ volatile ("sti"); /* keyboard IRQs must arrive while we wait */
+    while (n < count) {
+        int key = keyboard_getkey();
+        if (key == '\n' || key == '\r') {
+            console_putc('\n');
+            break;
+        }
+        if (key == '\b' || key == 127) {
+            if (n > 0) {
+                n--;
+                shell_print("\b \b");
+            }
+            continue;
+        }
+        if (key >= 32 && key < 127) {
+            line[n++] = (char)key;
+            console_putc((char)key);
+        }
+    }
+    __asm__ volatile ("cli");
+
+    if (copy_to_user(&proc->uvm, buf, line, (size_t)n) != 0)
+        return -EFAULT;
+    return (int64_t)n;
+}
+
+static int64_t stdout_write(struct process *proc, uint64_t buf, uint64_t count)
+{
+    char chunk[128];
+    uint64_t done = 0;
+    while (done < count) {
+        uint64_t n = count - done;
+        if (n > sizeof(chunk))
+            n = sizeof(chunk);
+        if (copy_from_user(&proc->uvm, chunk, buf + done, (size_t)n) != 0)
+            return -EFAULT;
+        shell_print_bytes(chunk, (size_t)n);
+        done += n;
+    }
+    return (int64_t)count;
+}
+
+/* --- syscalls --- */
+
+static uint64_t sys_read(struct process *proc, uint64_t fd, uint64_t buf,
+                        uint64_t count)
+{
+    if (fd == 0)
+        return (uint64_t)stdin_read(proc, buf, count);
+    int f = fd_of(proc, fd);
+    if (f < 3)
+        return err(EBADF);
+    struct process_fd *entry = &proc->fds[f];
+    if (!entry->node)
+        return err(EBADF);
+    uint64_t avail = entry->node->size > entry->offset
+                         ? entry->node->size - entry->offset : 0;
+    uint64_t n = count < avail ? count : avail;
+    if (n > 0 && copy_to_user(&proc->uvm, buf,
+                             entry->node->data + entry->offset,
+                             (size_t)n) != 0)
+        return err(EFAULT);
+    entry->offset += n;
+    return n;
+}
+
+static uint64_t sys_write(struct process *proc, uint64_t fd, uint64_t buf,
+                          uint64_t count)
+{
+    if (fd == 1 || fd == 2)
+        return (uint64_t)stdout_write(proc, buf, count);
+    int f = fd_of(proc, fd);
+    if (f < 3)
+        return err(EBADF);
+    struct process_fd *entry = &proc->fds[f];
+    if (!entry->node || !entry->writable)
+        return err(EBADF);
+    if (count > (1u << 20))
+        return err(ENOMEM);
+
+    uint8_t *chunk = kmalloc((size_t)(count ? count : 1));
+    if (!chunk)
+        return err(ENOMEM);
+    if (copy_from_user(&proc->uvm, chunk, buf, (size_t)count) != 0) {
+        kfree(chunk);
+        return err(EFAULT);
+    }
+    int rc = ramfs_write_at(entry->node, entry->offset, chunk, count);
+    kfree(chunk);
+    if (rc != RAMFS_OK)
+        return err(ENOMEM);
+    entry->offset += count;
+    return count;
+}
+
+static uint64_t sys_writev(struct process *proc, uint64_t fd, uint64_t iov,
+                           uint64_t iovcnt)
+{
+    struct { uint64_t base; uint64_t len; } vec[16];
+    if (iovcnt > 16)
+        iovcnt = 16;
+    if (iovcnt > 0 &&
+        copy_from_user(&proc->uvm, vec, iov, (size_t)iovcnt * sizeof(vec[0])) != 0)
+        return err(EFAULT);
+    uint64_t total = 0;
+    for (uint64_t i = 0; i < iovcnt; i++) {
+        uint64_t r = sys_write(proc, fd, vec[i].base, vec[i].len);
+        if ((int64_t)r < 0)
+            return total > 0 ? total : r;
+        total += r;
+    }
+    return total;
+}
+
+static uint64_t sys_close(struct process *proc, uint64_t fd)
+{
+    if (fd < 3)
+        return 0;
+    int f = fd_of(proc, fd);
+    if (f < 0)
+        return err(EBADF);
+    memset(&proc->fds[f], 0, sizeof(proc->fds[f]));
+    return 0;
+}
+
+static void put_u64_at(uint8_t *buf, uint32_t offset, uint64_t value)
+{
+    memcpy(buf + offset, &value, 8);
+}
+
+static void put_u32_at(uint8_t *buf, uint32_t offset, uint32_t value)
+{
+    memcpy(buf + offset, &value, 4);
+}
+
+static uint64_t sys_fstat(struct process *proc, uint64_t fd, uint64_t statbuf)
+{
+    uint8_t st[144];
+    memset(st, 0, sizeof(st));
+
+    if (fd <= 2) {
+        put_u64_at(st, 16, 1);              /* st_nlink */
+        put_u32_at(st, 24, 0x21B6);         /* S_IFCHR | 0666 */
+        put_u64_at(st, 56, 1024);           /* st_blksize */
+        put_u64_at(st, 0, 0x500);           /* st_dev */
+        put_u64_at(st, 40, 0x500);          /* st_rdev */
+    } else {
+        int f = fd_of(proc, fd);
+        if (f < 0 || !proc->fds[f].node)
+            return err(EBADF);
+        struct ramfs_node *node = proc->fds[f].node;
+        put_u64_at(st, 0, 0x500);           /* st_dev */
+        put_u64_at(st, 8, (uint64_t)(uintptr_t)node); /* st_ino */
+        put_u64_at(st, 16, 1);              /* st_nlink */
+        put_u32_at(st, 24, 0x81A4);         /* S_IFREG | 0644 */
+        put_u64_at(st, 48, node->size);     /* st_size */
+        put_u64_at(st, 56, 1024);           /* st_blksize */
+        put_u64_at(st, 64, (node->size + 511) / 512); /* st_blocks */
+    }
+    if (copy_to_user(&proc->uvm, statbuf, st, sizeof(st)) != 0)
+        return err(EFAULT);
+    return 0;
+}
+
+static uint64_t sys_mmap(struct process *proc, uint64_t addr, uint64_t len,
+                         uint64_t prot, uint64_t flags, uint64_t fd,
+                         uint64_t offset)
+{
+    (void)prot;
+    (void)offset;
+    if (!(flags & MAP_ANONYMOUS) || (int64_t)fd >= 0)
+        return err(ENODEV);
+    if (len == 0)
+        return err(EINVAL);
+    uint64_t pages = (len + 4095) / 4096;
+    if (pages > 1024)
+        return err(ENOMEM);
+
+    uint64_t base;
+    if (addr != 0) {
+        if ((addr & 0xFFF) != 0)
+            return err(EINVAL);
+        base = addr;
+    } else {
+        base = proc->mmap_next;
+        proc->mmap_next += pages * 4096;
+    }
+    for (uint64_t i = 0; i < pages; i++) {
+        if (uvm_map_alloc(&proc->uvm, base + i * 4096, 1, NULL) != 0)
+            return err(ENOMEM);
+    }
+    return base;
+}
+
+static uint64_t sys_brk(struct process *proc, uint64_t addr)
+{
+    if (addr == 0)
+        return proc->brk_current;
+    if (addr < proc->brk_start || addr > proc->brk_start + (64u << 20))
+        return proc->brk_current;
+    uint64_t target = (addr + 4095) & ~4095ull;
+    while (proc->brk_current < target) {
+        if (uvm_translate(&proc->uvm, proc->brk_current, 0) == 0) {
+            if (uvm_map_alloc(&proc->uvm, proc->brk_current, 1, NULL) != 0)
+                return proc->brk_current;
+        }
+        proc->brk_current += 4096;
+    }
+    return proc->brk_current;
+}
+
+static uint64_t sys_arch_prctl(struct process *proc, uint64_t code,
+                              uint64_t addr)
+{
+    if (code == ARCH_SET_FS) {
+        wrmsr(MSR_FS_BASE, addr);
+        proc->fs_base = addr;
+        return 0;
+    }
+    if (code == ARCH_GET_FS)
+        return copy_to_user(&proc->uvm, addr, &proc->fs_base, 8) == 0
+                   ? 0 : err(EFAULT);
+    return err(EINVAL);
+}
+
+static uint64_t sys_openat(struct process *proc, uint64_t dirfd,
+                           uint64_t pathname, uint64_t flags, uint64_t mode)
+{
+    (void)dirfd;
+    (void)mode;
+    char path[256];
+    if (copy_cstr_from_user(&proc->uvm, path, pathname, sizeof(path)) != 0)
+        return err(EFAULT);
+
+    struct ramfs_node *node = ramfs_resolve(proc->cwd, path);
+    if (!node) {
+        if (!(flags & O_CREAT))
+            return err(ENOENT);
+        int rc = ramfs_create_file(proc->cwd, path, &node);
+        if (rc != RAMFS_OK)
+            return err(rc == RAMFS_ENOMEM ? ENOMEM : ENOENT);
+    }
+    if (ramfs_is_dir(node))
+        return err(EISDIR);
+
+    int slot = -1;
+    for (int i = 3; i < PROCESS_MAX_FDS; i++) {
+        if (!proc->fds[i].used) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0)
+        return err(EMFILE);
+
+    proc->fds[slot].used = 1;
+    proc->fds[slot].node = node;
+    proc->fds[slot].offset = 0;
+    proc->fds[slot].writable = (flags & (O_WRONLY | O_RDWR)) != 0;
+    if (flags & O_TRUNC)
+        node->size = 0;
+    return (uint64_t)slot;
+}
+
+uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2,
+                          uint64_t a3, uint64_t a4, uint64_t a5,
+                          uint64_t a6)
+{
+    struct process *proc = current_process;
+    if (!proc)
+        user_exit(1); /* Ring-3 syscall without a process: kill it */
+
+
+    switch (num) {
+    case 0:   return sys_read(proc, a1, a2, a3);
+    case 1:   return sys_write(proc, a1, a2, a3);
+    case 3:   return sys_close(proc, a1);
+    case 5:   return sys_fstat(proc, a1, a2);
+    case 9:   return sys_mmap(proc, a1, a2, a3, a4, a5, a6);
+    case 10:  return 0; /* mprotect: everything is already user RW */
+    case 11:  return 0; /* munmap: frames are reclaimed at exit       */
+    case 12:  return sys_brk(proc, a1);
+    case 13:  return 0; /* rt_sigaction: no signals in 0.5.0          */
+    case 14:  return 0; /* rt_sigprocmask */
+    case 16:  return err(ENOTTY);
+    case 20:  return sys_writev(proc, a1, a2, a3);
+    case 24:  return 0; /* sched_yield */
+    case 39:  return 1; /* getpid */
+    case 102: case 104: case 107: case 108: case 110: return 0; /* uid/gid/pid */
+    case 158: return sys_arch_prctl(proc, a1, a2);
+    case 186: return 1; /* gettid */
+    case 218: return 1; /* set_tid_address */
+    case 231: user_exit(a1 & 0xFF); /* exit_group: never returns */
+    case 257: return sys_openat(proc, a1, a2, a3, a4);
+    case 273: return 0; /* set_robust_list */
+    case 302: return 0; /* prlimit64 */
+    case 334: return err(ENOSYS); /* rseq: musl falls back cleanly */
+    default:  return err(ENOSYS);
+    }
+}

@@ -227,6 +227,37 @@ int ramfs_write_node(struct ramfs_node *node, const void *data, uint64_t size)
     return RAMFS_OK;
 }
 
+int ramfs_write_at(struct ramfs_node *node, uint64_t offset,
+                   const void *data, uint64_t len)
+{
+    if (!node)
+        return RAMFS_EINVAL;
+    if (node->type == RAMFS_DIR)
+        return RAMFS_EISDIR;
+    if (len == 0)
+        return RAMFS_OK;
+
+    uint64_t need = offset + len;
+    if (need > node->capacity) {
+        uint64_t new_cap = node->capacity ? node->capacity : 64;
+        while (new_cap < need)
+            new_cap *= 2;
+        uint8_t *fresh = kmalloc((size_t)new_cap);
+        if (!fresh)
+            return RAMFS_ENOMEM;
+        memset(fresh, 0, (size_t)new_cap);
+        if (node->data)
+            memcpy(fresh, node->data, (size_t)node->size);
+        kfree(node->data);
+        node->data = fresh;
+        node->capacity = new_cap;
+    }
+    memcpy(node->data + offset, data, (size_t)len);
+    if (need > node->size)
+        node->size = need;
+    return RAMFS_OK;
+}
+
 int ramfs_create_file(struct ramfs_node *cwd, const char *path,
                       struct ramfs_node **out)
 {
