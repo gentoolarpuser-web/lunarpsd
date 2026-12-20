@@ -13,7 +13,13 @@
 #define SCAN_BACKSPACE 0x0E
 #define SCAN_TAB    0x0F
 #define SCAN_ENTER  0x1C
+#define SCAN_CTRL   0x1D
 #define SCAN_EXT    0xE0
+#define SCAN_EXT_UP    0x48
+#define SCAN_EXT_DOWN  0x50
+#define SCAN_EXT_LEFT  0x4B
+#define SCAN_EXT_RIGHT 0x4D
+#define SCAN_EXT_DELETE 0x53
 
 static const char key_unshifted[128] = {
     [0x02] = '1', [0x03] = '2', [0x04] = '3', [0x05] = '4', [0x06] = '5',
@@ -52,31 +58,32 @@ static const char key_shifted[128] = {
 };
 
 #define BUFFER_SIZE 256
-static volatile char buffer[BUFFER_SIZE];
+static volatile int buffer[BUFFER_SIZE];
 static volatile uint32_t buffer_head; /* next write */
 static volatile uint32_t buffer_tail; /* next read */
 
 static int left_shift;
 static int right_shift;
 static int caps_lock;
+static int ctrl;
 static int extended;
 
-static void buffer_push(char c)
+static void buffer_push(int key)
 {
     uint32_t next = (buffer_head + 1) % BUFFER_SIZE;
     if (next == buffer_tail)
         return; /* full: drop the keystroke */
-    buffer[buffer_head] = c;
+    buffer[buffer_head] = key;
     buffer_head = next;
 }
 
-char keyboard_getchar(void)
+int keyboard_getkey(void)
 {
     while (buffer_head == buffer_tail)
         __asm__ volatile ("hlt");
-    char c = buffer[buffer_tail];
+    int key = buffer[buffer_tail];
     buffer_tail = (buffer_tail + 1) % BUFFER_SIZE;
-    return c;
+    return key;
 }
 
 static void keyboard_irq_handler(struct interrupt_frame *frame)
@@ -88,7 +95,25 @@ static void keyboard_irq_handler(struct interrupt_frame *frame)
 
     if (extended) {
         extended = 0;
-        return; /* arrows etc.: not used by the shell */
+        if (scancode == SCAN_CTRL) { /* right Ctrl make */
+            ctrl = 1;
+            return;
+        }
+        if (scancode == (uint8_t)(SCAN_CTRL | 0x80)) { /* right Ctrl break */
+            ctrl = 0;
+            return;
+        }
+        if (scancode & 0x80)
+            return; /* other extended releases */
+        switch (scancode) {
+        case SCAN_EXT_UP: buffer_push(KEY_UP); break;
+        case SCAN_EXT_DOWN: buffer_push(KEY_DOWN); break;
+        case SCAN_EXT_LEFT: buffer_push(KEY_LEFT); break;
+        case SCAN_EXT_RIGHT: buffer_push(KEY_RIGHT); break;
+        case SCAN_EXT_DELETE: buffer_push(KEY_DELETE); break;
+        default: break;
+        }
+        return;
     }
     if (scancode == SCAN_EXT) {
         extended = 1;
@@ -101,6 +126,8 @@ static void keyboard_irq_handler(struct interrupt_frame *frame)
             left_shift = 0;
         else if (code == SCAN_RSHIFT)
             right_shift = 0;
+        else if (code == SCAN_CTRL)
+            ctrl = 0;
         return;
     }
 
@@ -113,6 +140,9 @@ static void keyboard_irq_handler(struct interrupt_frame *frame)
         return;
     case SCAN_CAPS:
         caps_lock = !caps_lock;
+        return;
+    case SCAN_CTRL:
+        ctrl = 1;
         return;
     case SCAN_ENTER:
         buffer_push('\n');
@@ -130,6 +160,10 @@ static void keyboard_irq_handler(struct interrupt_frame *frame)
     int shift = left_shift || right_shift;
     char base = key_unshifted[scancode];
     char shifted = key_shifted[scancode];
+    if (ctrl && base >= 'a' && base <= 'z') {
+        buffer_push(base - 'a' + 1); /* Ctrl+letter control code */
+        return;
+    }
     char c = 0;
     if (base >= 'a' && base <= 'z')
         c = (shift ^ caps_lock) ? shifted : base;

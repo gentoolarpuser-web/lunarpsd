@@ -9,6 +9,9 @@
 #include "../cpu/io.h"
 #include "../drivers/glyph.h"
 #include "../fs/ramfs.h"
+#include "../mm/pmm.h"
+#include "../mm/heap.h"
+#include "editor.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -30,6 +33,9 @@ static void print_help(void)
     shell_println("  mkdir <dir>         create a directory");
     shell_println("  rm <file>           delete a file");
     shell_println("  write <f> <text>    write text to a file");
+    shell_println("  edit <file>         edit a file (Ctrl+S save, Ctrl+Q exit)");
+    shell_println("  stat [path]         system/file information");
+    shell_println("  heapinfo            PMM + heap usage");
     shell_println("  peek <hex_addr>     read 64 bits at an address");
     shell_println("  glyph <0-6>         light N of the 6 Glyph segments");
     shell_println("  panic               trigger the panic screen");
@@ -404,6 +410,95 @@ static void do_write_cmd(const char *arg)
         fs_error("write", file, rc);
 }
 
+static void print_pmm_heap_stats(void)
+{
+    uint64_t usable = pmm_usable_frame_count();
+    uint64_t free_frames = pmm_free_frame_count();
+    uint64_t heap_total = heap_total_memory();
+    uint64_t heap_free = heap_free_memory();
+
+    shell_println("PMM:");
+    shell_print("  usable frames: ");
+    shell_print_dec(usable);
+    shell_print(" (");
+    shell_print_dec((usable * 4096u) >> 20);
+    shell_println(" MiB)");
+    shell_print("  free frames: ");
+    shell_print_dec(free_frames);
+    shell_print(" (");
+    shell_print_dec((free_frames * 4096u) >> 20);
+    shell_println(" MiB)");
+    shell_print("  reserved/used frames: ");
+    shell_print_dec(usable - free_frames);
+    shell_println("");
+    shell_println("heap:");
+    shell_print("  total: ");
+    shell_print_dec(heap_total);
+    shell_print(" bytes");
+    shell_println("");
+    shell_print("  free: ");
+    shell_print_dec(heap_free);
+    shell_println(" bytes");
+    shell_print("  used (incl. block headers): ");
+    shell_print_dec(heap_total - heap_free);
+    shell_println(" bytes");
+}
+
+static void do_stat(const char *arg)
+{
+    if (arg[0] == '\0') {
+        shell_println("Vezer stats:");
+        print_pmm_heap_stats();
+        shell_print("  uptime: ");
+        shell_print_dec(pit_ticks() / 100);
+        shell_println(" s");
+        shell_print("  cwd: ");
+        shell_println(shell_cwd_path());
+        return;
+    }
+
+    struct ramfs_node *node = ramfs_resolve(shell_cwd(), arg);
+    if (!node) {
+        fs_error("stat", arg, RAMFS_ENOENT);
+        return;
+    }
+    char canonical[128];
+    shell_print("path: ");
+    if (ramfs_canonical(node, canonical, sizeof(canonical)) == RAMFS_OK)
+        shell_println(canonical);
+    else
+        shell_println(arg);
+
+    if (ramfs_is_dir(node)) {
+        uint64_t children = 0;
+        for (struct ramfs_node *c = node->first_child; c; c = c->next_sibling)
+            children++;
+        shell_println("type: directory");
+        shell_print("children: ");
+        shell_print_dec(children);
+        shell_println("");
+    } else {
+        shell_println("type: file");
+        shell_print("size: ");
+        shell_print_dec(node->size);
+        shell_println(" bytes");
+    }
+}
+
+static void do_edit_cmd(const char *arg)
+{
+    if (arg[0] == '\0') {
+        shell_println("usage: edit <file>");
+        return;
+    }
+    struct ramfs_node *node = ramfs_resolve(shell_cwd(), arg);
+    if (node && ramfs_is_dir(node)) {
+        fs_error("edit", arg, RAMFS_EISDIR);
+        return;
+    }
+    editor_edit(shell_cwd(), arg, node);
+}
+
 void commands_execute(const char *line)
 {
     const char *p = line;
@@ -456,6 +551,12 @@ void commands_execute(const char *line)
         do_rm(arg);
     } else if (strcmp(cmd, "write") == 0) {
         do_write_cmd(arg);
+    } else if (strcmp(cmd, "edit") == 0) {
+        do_edit_cmd(arg);
+    } else if (strcmp(cmd, "stat") == 0) {
+        do_stat(arg);
+    } else if (strcmp(cmd, "heapinfo") == 0) {
+        print_pmm_heap_stats();
     } else if (strcmp(cmd, "panic") == 0) {
         shell_println("panicking (panic command)...");
         panic("explicit panic via 'panic' command");

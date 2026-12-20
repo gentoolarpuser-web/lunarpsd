@@ -1,11 +1,18 @@
 #pragma once
 
 /* PS/2 keyboard (Scancode Set 1) on IRQ1. Register the handler and
- * unmask IRQ1; characters land in a ring buffer read by
- * keyboard_getchar(). */
+ * unmask IRQ1; key events land in a ring buffer read by
+ * keyboard_getkey(). Ordinary keys return their ASCII character
+ * ('\n' for Enter, '\b' for Backspace, control codes 1-26 for
+ * Ctrl+letter); special keys return one of the KEY_* codes. */
+#define KEY_UP    256
+#define KEY_DOWN  257
+#define KEY_LEFT  258
+#define KEY_RIGHT 259
+#define KEY_DELETE 260
+
 void keyboard_init(void);
 
-/* Blocking read: returns one typed character ('\n' for Enter,
- * '\b' for Backspace). Waits with hlt, so interrupts (sti) must
- * be enabled. */
-char keyboard_getchar(void);
+/* Blocking read of the next key event. Waits with hlt, so
+ * interrupts (sti) must be enabled. */
+int keyboard_getkey(void);

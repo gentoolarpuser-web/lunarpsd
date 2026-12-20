@@ -134,41 +134,187 @@ void shell_clear(void)
     cursor_y = SCROLL_TOP;
 }
 
-static void shell_backspace_visual(void)
+#define HISTORY_MAX 16u
+#define HISTORY_LINE 128u
+
+static char history[HISTORY_MAX][HISTORY_LINE];
+static uint32_t history_count;
+
+static uint32_t prompt_start_x(void)
 {
-    if (cursor_x <= SHELL_MARGIN)
+    /* "vezer:" + cwd path + "> " */
+    return SHELL_MARGIN + (6u + (uint32_t)strlen(cwd_path) + 2u) * LINE_WIDTH;
+}
+
+static void erase_input_from_prompt(void)
+{
+    const struct framebuffer_info *fb = framebuffer_get();
+    uint32_t start = prompt_start_x();
+    if (fb->width > start + SHELL_MARGIN)
+        fb_fill_rect(start, cursor_y, fb->width - SHELL_MARGIN - start,
+                     LINE_H, FB_BLACK);
+}
+
+/* Redraw line[pos..] at the current cursor, clear any leftovers,
+ * and leave the visual cursor at pos. cursor_x must already be
+ * prompt_start + pos*8 on entry. */
+static void redraw_tail(const char *line, uint32_t len, uint32_t pos)
+{
+    const struct framebuffer_info *fb = framebuffer_get();
+    uint32_t end_x = fb_draw_string(cursor_x, cursor_y, line + pos,
+                                    FB_OFFWHITE, FB_BLACK, 1);
+    if (end_x < fb->width - SHELL_MARGIN)
+        fb_fill_rect(end_x, cursor_y, fb->width - SHELL_MARGIN - end_x,
+                     LINE_H, FB_BLACK);
+    (void)len;
+    cursor_x = prompt_start_x() + pos * LINE_WIDTH;
+}
+
+static void load_into_line(char *line, uint32_t size, uint32_t *len_out,
+                           uint32_t *pos_out, const char *text)
+{
+    uint32_t len = 0;
+    while (text[len] && len + 1 < size && len + 1 < HISTORY_LINE) {
+        line[len] = text[len];
+        len++;
+    }
+    line[len] = '\0';
+    erase_input_from_prompt();
+    cursor_x = prompt_start_x();
+    if (len > 0)
+        shell_print(line);
+    *len_out = len;
+    *pos_out = len;
+}
+
+static void history_add(const char *line)
+{
+    if (line[0] == '\0')
         return;
-    cursor_x -= LINE_WIDTH;
-    fb_fill_rect(cursor_x, cursor_y, LINE_WIDTH, LINE_H, FB_BLACK);
-    serial_putc('\b');
+    if (history_count > 0 &&
+        strcmp(history[history_count - 1], line) == 0)
+        return; /* no consecutive duplicates */
+    if (history_count >= HISTORY_MAX) {
+        memmove(history[0], history[1],
+                sizeof(history) - sizeof(history[0]));
+        history_count--;
+    }
+    uint32_t len = 0;
+    while (line[len] && len + 1 < HISTORY_LINE) {
+        history[history_count][len] = line[len];
+        len++;
+    }
+    history[history_count][len] = '\0';
+    history_count++;
 }
 
 static void shell_read_line(char *line, uint32_t size)
 {
     uint32_t len = 0;
+    uint32_t pos = 0;
+    int browse = -1; /* -1: current line, else history index */
+    char stash[HISTORY_LINE];
+    stash[0] = '\0';
     line[0] = '\0';
 
     for (;;) {
-        char c = keyboard_getchar();
-        if (c == '\n' || c == '\r') {
+        int key = keyboard_getkey();
+
+        if (key == '\n' || key == '\r') {
             shell_putc('\n');
+            history_add(line);
             return;
         }
-        if (c == '\b' || c == 127) {
-            if (len > 0) {
-                len--;
-                line[len] = '\0';
-                shell_backspace_visual();
+        if (key == 12) { /* Ctrl+L: clear and redraw prompt+line */
+            shell_clear();
+            cursor_x = SHELL_MARGIN;
+            shell_print_prompt();
+            if (len > 0)
+                shell_print(line);
+            cursor_x = prompt_start_x() + pos * LINE_WIDTH;
+            continue;
+        }
+        if (key == KEY_UP) {
+            if (history_count == 0)
+                continue;
+            if (browse < 0) {
+                memcpy(stash, line, len + 1);
+                browse = (int)history_count - 1;
+            } else if (browse > 0) {
+                browse--;
+            } else {
+                continue;
+            }
+            load_into_line(line, size, &len, &pos, history[browse]);
+            continue;
+        }
+        if (key == KEY_DOWN) {
+            if (browse < 0)
+                continue;
+            if (browse + 1 < (int)history_count) {
+                browse++;
+                load_into_line(line, size, &len, &pos, history[browse]);
+            } else {
+                browse = -1;
+                load_into_line(line, size, &len, &pos, stash);
             }
             continue;
         }
-        if (c == '\t')
+        if (key == KEY_LEFT) {
+            if (pos > 0) {
+                pos--;
+                cursor_x -= LINE_WIDTH;
+            }
             continue;
-        if (c >= 32 && c < 127 && len + 1 < size) {
-            line[len++] = c;
-            line[len] = '\0';
-            shell_putc(c);
         }
+        if (key == KEY_RIGHT) {
+            if (pos < len) {
+                pos++;
+                cursor_x += LINE_WIDTH;
+            }
+            continue;
+        }
+        if (key == '\b' || key == 127) {
+            if (pos > 0) {
+                memmove(line + pos - 1, line + pos, len - pos);
+                len--;
+                line[len] = '\0';
+                pos--;
+                serial_putc('\b');
+                cursor_x = prompt_start_x() + pos * LINE_WIDTH;
+                redraw_tail(line, len, pos);
+            }
+            continue;
+        }
+        if (key == KEY_DELETE) {
+            if (pos < len) {
+                memmove(line + pos, line + pos + 1, len - pos - 1);
+                len--;
+                line[len] = '\0';
+                cursor_x = prompt_start_x() + pos * LINE_WIDTH;
+                redraw_tail(line, len, pos);
+            }
+            continue;
+        }
+        if (key < 32 || key >= 127)
+            continue; /* tab and other controls are ignored here */
+        if (len + 1 >= size)
+            continue;
+
+        int at_end = (pos == len);
+        memmove(line + pos + 1, line + pos, len - pos);
+        line[pos] = (char)key;
+        len++;
+        line[len] = '\0';
+        if (at_end) {
+            shell_putc((char)key);
+        } else {
+            serial_putc((char)key);
+            cursor_x = prompt_start_x() + pos * LINE_WIDTH;
+            redraw_tail(line, len, pos);
+            cursor_x += LINE_WIDTH;
+        }
+        pos++;
     }
 }
 

@@ -3,10 +3,11 @@
 A minimal 64-bit freestanding x86_64 hobby kernel in C, booted via
 GRUB (Multiboot2) on Arch/Vexel Linux and tested in QEMU.
 
-Status: **0.1.0 (M1–M4) complete and tagged `v0.1.0` as the
-rollback point; Milestone 5 implemented and gate-verified**
-(see M1–M5 notes below). Milestone 6 not started — M5 is
-committed as its own checkpoint before M6 work begins.
+Status: **Vezer 0.2.0 complete — M1–M6 implemented and
+gate-verified** (see M1–M6 notes below). Tags: `v0.1.0`
+(rollback point), `v0.2.0-m5` (M5 checkpoint), `v0.2.0` (this
+release). Each milestone was gated in QEMU before the next
+started.
 
 ## Milestone 1 implementation notes (verified in QEMU)
 
@@ -147,7 +148,45 @@ committed as its own checkpoint before M6 work begins.
   `vezer:/home> `, `cd ..`, touch/write/cat/rm round-trip,
   mkdir + nested mkdir, all error paths, `clear` preserving
   CWD and Glyph count, panic and reboot regressions — every
-  phase 0 triple faults / 0 exceptions. M6 not started.
+  phase 0 triple faults / 0 exceptions.
+
+## Milestone 6 implementation notes (verified in QEMU)
+
+- Keyboard now returns key events (`keyboard_getkey`): ASCII
+  and Ctrl+letter codes (1–26) for ordinary keys, `KEY_UP/
+  DOWN/LEFT/RIGHT/DELETE` (256+) for extended keys. Left/right
+  Ctrl tracked (right Ctrl via the `0xE0` prefix), Shift/Caps
+  behaviour unchanged from M3.
+- Shell line editor: insertion at the cursor (mid-line edits
+  redraw only the tail), Left/Right movement, Delete and
+  Backspace, `Ctrl+L` clear-and-redraw of prompt+line, and a
+  16-entry history (Up/Down with an in-progress-line stash,
+  consecutive duplicates not re-added). Editing a recalled
+  entry does not rewrite the stored history.
+- `kernel/editor` (`edit <file>`): full-screen modal editor,
+  black canvas, off-white text with an inverted cursor cell,
+  red top bar (`EDIT <path> [+]`) and bottom bar
+  (`Ln <n>  Col <n>   Ctrl+S Save   Ctrl+Q Quit`). Arrow keys
+  move by line/column (column preserved across lines),
+  scrolling included. `Ctrl+S` writes the buffer to ramfs
+  (creating the file if needed, logged to serial), `Ctrl+Q`
+  exits discarding unsaved changes and restores the shell
+  screen via `shell_clear()`. Directories are refused.
+- `stat` / `heapinfo`: live PMM usable/free/reserved frame
+  counts (MiB) and heap total/free/used bytes from
+  `pmm_*_frame_count()` / `heap_free_memory()`; `stat` with no
+  argument adds uptime + CWD, `stat <path>` shows canonical
+  path, type, and file size or directory child count.
+- Gate (monitor `sendkey` sessions): history recall/stash,
+  mid-line insert+backspace fix, Ctrl+L redraw continuing the
+  same line, editor insert on new/existing files, Down+insert
+  on line 2, Right×5+Backspace within a line, save sizes exact
+  (109/25 bytes), directory refusal, `stat`/`heapinfo` live
+  values (heap free dropped 16776240 → 16776048 bytes after a
+  50-byte write), editor screendump (24,957 top-bar and 24,834
+  bottom-bar red px), panic/reboot regressions, and the full
+  M5 suite re-run green — every phase 0 triple faults /
+  0 exceptions. M1–M4 boot markers unchanged.
 
 ## Global constraints (all milestones)
 

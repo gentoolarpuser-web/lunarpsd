@@ -134,7 +134,7 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     vezer_mb2_magic = (uint32_t)mb2_magic;
 
     serial_init();
-    serial_puts("Vezer 0.2.0-vezer booting (M5: ramfs + initrd)\n");
+    serial_puts("Vezer 0.2.0-vezer booting (M6: editor + history)\n");
     serial_puts("mb2 magic = ");
     serial_print_hex64((uint32_t)mb2_magic);
     serial_puts("\nmb2 info  = ");
@@ -213,6 +213,7 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     ramfs_init();
     initrd_load(mb2_info);
     serial_puts("M5 OK: ramfs + initrd ready\n");
+    serial_puts("M6 OK: history/cursor keys, edit editor, stat/heapinfo ready\n");
 
     __asm__ volatile ("sti");
     shell_run();
