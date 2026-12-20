@@ -12,6 +12,8 @@
 #include "../drivers/keyboard.h"
 #include "../mm/pmm.h"
 #include "../mm/heap.h"
+#include "../fs/ramfs.h"
+#include "../fs/initrd.h"
 #include "shell.h"
 #include "panic.h"
 #include "string.h"
@@ -132,7 +134,7 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     vezer_mb2_magic = (uint32_t)mb2_magic;
 
     serial_init();
-    serial_puts("Vezer 0.1.0-vezer booting (M4: PMM + heap)\n");
+    serial_puts("Vezer 0.2.0-vezer booting (M5: ramfs + initrd)\n");
     serial_puts("mb2 magic = ");
     serial_print_hex64((uint32_t)mb2_magic);
     serial_puts("\nmb2 info  = ");
@@ -164,7 +166,7 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     uint32_t ty = 56;
     tx = fb_draw_string(tx, ty, "VEZER", FB_OFFWHITE, FB_BLACK, 3);
     (void)tx;
-    fb_draw_string(16, ty + 56, "0.1.0-vezer  x86_64", FB_OFFWHITE, FB_BLACK, 2);
+    fb_draw_string(16, ty + 56, "0.2.0-vezer  x86_64", FB_OFFWHITE, FB_BLACK, 2);
     fb_draw_string(16, ty + 92, "multiboot2  long mode  serial com1",
                    FB_OFFWHITE, FB_BLACK, 1);
 
@@ -206,6 +208,11 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     if (!heap_self_test())
         panic("kernel heap self-test failed");
     serial_puts("M4 OK: PMM bitmap + heap self-test passed\n");
+
+    /* M5: in-memory filesystem, unpacked from the GRUB module. */
+    ramfs_init();
+    initrd_load(mb2_info);
+    serial_puts("M5 OK: ramfs + initrd ready\n");
 
     __asm__ volatile ("sti");
     shell_run();

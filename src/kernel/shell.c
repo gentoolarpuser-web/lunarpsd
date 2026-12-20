@@ -4,6 +4,7 @@
 #include "../drivers/framebuffer.h"
 #include "../drivers/glyph.h"
 #include "../drivers/serial.h"
+#include "string.h"
 
 #define SHELL_MARGIN 16u
 #define SCROLL_TOP 56u   /* glyph bar stays pinned above this */
@@ -12,6 +13,8 @@
 
 static uint32_t cursor_x;
 static uint32_t cursor_y;
+static struct ramfs_node *cwd_node;
+static char cwd_path[128] = "/";
 
 static void shell_newline(void)
 {
@@ -61,6 +64,42 @@ void shell_println(const char *s)
     if (s)
         shell_print(s);
     shell_putc('\n');
+}
+
+void shell_print_bytes(const void *data, size_t len)
+{
+    const char *p = data;
+    for (size_t i = 0; i < len; i++)
+        shell_putc(p[i]);
+}
+
+struct ramfs_node *shell_cwd(void)
+{
+    return cwd_node ? cwd_node : ramfs_root();
+}
+
+const char *shell_cwd_path(void)
+{
+    return cwd_path;
+}
+
+int shell_set_cwd(struct ramfs_node *node)
+{
+    if (!node || !ramfs_is_dir(node))
+        return -1;
+    char tmp[128];
+    if (ramfs_canonical(node, tmp, sizeof(tmp)) != RAMFS_OK)
+        return -1;
+    memcpy(cwd_path, tmp, strlen(tmp) + 1);
+    cwd_node = node;
+    return 0;
+}
+
+static void shell_print_prompt(void)
+{
+    shell_print("vezer:");
+    shell_print(cwd_path);
+    shell_print("> ");
 }
 
 void shell_print_dec(uint64_t value)
@@ -137,12 +176,14 @@ void shell_run(void)
 {
     cursor_x = SHELL_MARGIN;
     cursor_y = 236; /* below the boot banner lines */
+    cwd_node = ramfs_root();
+    shell_set_cwd(cwd_node);
 
     shell_println("Vezer shell -- type 'help'");
 
     char line[128];
     for (;;) {
-        shell_print("vezer> ");
+        shell_print_prompt();
         shell_read_line(line, sizeof(line));
         commands_execute(line);
     }

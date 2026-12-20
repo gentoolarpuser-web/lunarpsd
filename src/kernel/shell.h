@@ -1,5 +1,7 @@
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
+#include "../fs/ramfs.h"
 
 /* Ring-0 interactive shell: prompt, line editing, dispatch.
  * Output goes to the framebuffer and is mirrored to serial so
@@ -8,6 +10,12 @@ void shell_run(void) __attribute__((noreturn));
 
 void shell_print(const char *s);
 void shell_println(const char *s); /* s (if non-NULL) + newline */
+void shell_print_bytes(const void *data, size_t len);
+
+/* Current working directory (prompt shows `vezer:<path>> `). */
+struct ramfs_node *shell_cwd(void);
+const char *shell_cwd_path(void);
+int shell_set_cwd(struct ramfs_node *node); /* 0 on success */
 void shell_print_dec(uint64_t value);
 void shell_print_hex(uint64_t value); /* 0x followed by 16 hex digits */
 void shell_clear(void);

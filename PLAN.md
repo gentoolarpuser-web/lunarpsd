@@ -1,11 +1,12 @@
-# Vezer 0.1.0-vezer — Architecture & Milestone Plan
+# Vezer 0.2.0-vezer — Architecture & Milestone Plan
 
 A minimal 64-bit freestanding x86_64 hobby kernel in C, booted via
 GRUB (Multiboot2) on Arch/Vexel Linux and tested in QEMU.
 
-Status: **All four milestones implemented and gate-verified**
-(see M1–M4 notes below) — Vezer 0.1.0 scope complete. Each
-milestone was gated in QEMU before the next started.
+Status: **0.1.0 (M1–M4) complete and tagged `v0.1.0` as the
+rollback point; Milestone 5 implemented and gate-verified**
+(see M1–M5 notes below). Milestone 6 not started — M5 is
+committed as its own checkpoint before M6 work begins.
 
 ## Milestone 1 implementation notes (verified in QEMU)
 
@@ -117,9 +118,40 @@ milestone was gated in QEMU before the next started.
   green on this binary; all phases 0 triple faults / 0
   exceptions.
 
+## Milestone 5 implementation notes (verified in QEMU)
+
+- Rollback point before 0.2.0 work: git repo initialised, the
+  verified 0.1.0 tree committed and tagged `v0.1.0`.
+- `fs/ramfs`: heap-backed node tree (name/parent/children/
+  siblings + file buffer). `create`, `mkdir`, `mkdir_p`,
+  `write` (create-or-replace), `delete` (files and empty dirs),
+  `list`, plus `.`/`..`-aware path resolution and canonical
+  path building. Error codes distinguish ENOENT/ENOTDIR/
+  EISDIR/EEXIST/ENOTEMPTY for shell messages.
+- `fs/initrd`: finds the ustar GRUB module (boot-info type 3),
+  verifies header checksums, `mkdir_p`s parents, writes files.
+  PMM now also reserves module ranges (collected first, applied
+  after the map — tag-order independent) so the heap carve can
+  never overwrite the tar before unpacking.
+- Build: `rootfs/` (`etc/motd`, `etc/vezer.conf`,
+  `home/welcome.txt`) packed by GNU tar into a deterministic
+  ustar `initrd.tar` (`--sort=name`, owner 0, fixed mtime),
+  staged into the ISO and loaded with `module2 /boot/initrd.tar`.
+  Boot log: `initrd: unpacked 6 entries, 219 bytes`.
+- Shell: CWD state with `vezer:<path>> ` prompt; `ls [path]`,
+  `cd`, `pwd`, `cat`, `touch`, `mkdir`, `rm`, `write <f> <text>`
+  added (`rm`/`cat` refuse directories, `ls` suffixes dirs
+  with `/`). Version strings bumped to `0.2.0-vezer`.
+- Gate (monitor `sendkey` session): initrd contents readable
+  via absolute and relative paths, `cd /home` → prompt
+  `vezer:/home> `, `cd ..`, touch/write/cat/rm round-trip,
+  mkdir + nested mkdir, all error paths, `clear` preserving
+  CWD and Glyph count, panic and reboot regressions — every
+  phase 0 triple faults / 0 exceptions. M6 not started.
+
 ## Global constraints (all milestones)
 
-- Name/version: `Vezer`, `0.1.0-vezer`
+- Name/version: `Vezer`, `0.2.0-vezer`
 - Identity: Nothing OS / Phone (4a) inspired — pure black `#000000`
   framebuffer background, off-white `#F4F4F4` bitmap font text,
   Nothing Red `#D71921` accents, 6-segment Glyph status bar at top.

@@ -5,6 +5,7 @@
 #define MB2_HEADER_MAGIC 0xe85250d6u
 
 #define MB2_TAG_END 0u
+#define MB2_TAG_MODULE 3u
 /* Boot-information tag types. Note: 5 in the *header* is the
  * framebuffer request; in the *boot information* the framebuffer
  * info tag is 8, and 5 is the boot-device tag. */
@@ -27,6 +28,14 @@ struct mb2_tag_framebuffer {
     uint8_t framebuffer_type; /* 1 = RGB */
     uint8_t reserved;
     /* Colour layout follows for RGB; not needed by the M1 driver. */
+} __attribute__((packed));
+
+struct mb2_tag_module {
+    uint32_t type;
+    uint32_t size;
+    uint32_t mod_start;
+    uint32_t mod_end;
+    /* char cmdline[] follows */
 } __attribute__((packed));
 
 struct mb2_tag_mmap {

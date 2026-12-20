@@ -8,6 +8,7 @@
 #include "../cpu/pit.h"
 #include "../cpu/io.h"
 #include "../drivers/glyph.h"
+#include "../fs/ramfs.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -21,6 +22,14 @@ static void print_help(void)
     shell_println("  cpuinfo             print CPUID vendor/brand/features");
     shell_println("  meminfo             print the Multiboot2 memory map");
     shell_println("  uptime              print seconds since boot");
+    shell_println("  ls [path]           list directory contents");
+    shell_println("  cd <path>           change directory");
+    shell_println("  pwd                 print working directory");
+    shell_println("  cat <file>          print file contents");
+    shell_println("  touch <file>        create an empty file");
+    shell_println("  mkdir <dir>         create a directory");
+    shell_println("  rm <file>           delete a file");
+    shell_println("  write <f> <text>    write text to a file");
     shell_println("  peek <hex_addr>     read 64 bits at an address");
     shell_println("  glyph <0-6>         light N of the 6 Glyph segments");
     shell_println("  panic               trigger the panic screen");
@@ -245,6 +254,156 @@ static void do_reboot(void)
         __asm__ volatile ("cli; hlt");
 }
 
+static void fs_error(const char *op, const char *arg, int rc)
+{
+    const char *msg = "Error";
+    switch (rc) {
+    case RAMFS_ENOENT: msg = "No such file or directory"; break;
+    case RAMFS_ENOTDIR: msg = "Not a directory"; break;
+    case RAMFS_EISDIR: msg = "Is a directory"; break;
+    case RAMFS_EEXIST: msg = "File exists"; break;
+    case RAMFS_ENOTEMPTY: msg = "Directory not empty"; break;
+    case RAMFS_ENOMEM: msg = "Out of memory"; break;
+    case RAMFS_EINVAL: msg = "Invalid argument"; break;
+    default: break;
+    }
+    shell_print(op);
+    shell_print(": ");
+    shell_print(arg);
+    shell_print(": ");
+    shell_println(msg);
+}
+
+static void ls_print_cb(struct ramfs_node *node, void *ctx)
+{
+    (void)ctx;
+    shell_print(node->name);
+    if (ramfs_is_dir(node))
+        shell_print("/");
+    shell_println("");
+}
+
+static void do_ls(const char *arg)
+{
+    struct ramfs_node *node = arg[0] ? ramfs_resolve(shell_cwd(), arg)
+                                     : shell_cwd();
+    if (!node) {
+        fs_error("ls", arg, RAMFS_ENOENT);
+        return;
+    }
+    if (ramfs_is_file(node)) {
+        shell_println(arg[0] ? arg : node->name);
+        return;
+    }
+    ramfs_list(node, ls_print_cb, NULL);
+}
+
+static void do_cd(const char *arg)
+{
+    if (arg[0] == '\0') {
+        shell_println("usage: cd <path>");
+        return;
+    }
+    struct ramfs_node *node = ramfs_resolve(shell_cwd(), arg);
+    if (!node) {
+        fs_error("cd", arg, RAMFS_ENOENT);
+        return;
+    }
+    if (!ramfs_is_dir(node)) {
+        fs_error("cd", arg, RAMFS_ENOTDIR);
+        return;
+    }
+    shell_set_cwd(node);
+}
+
+static void do_cat(const char *arg)
+{
+    if (arg[0] == '\0') {
+        shell_println("usage: cat <file>");
+        return;
+    }
+    struct ramfs_node *node = ramfs_resolve(shell_cwd(), arg);
+    if (!node) {
+        fs_error("cat", arg, RAMFS_ENOENT);
+        return;
+    }
+    if (ramfs_is_dir(node)) {
+        fs_error("cat", arg, RAMFS_EISDIR);
+        return;
+    }
+    shell_print_bytes(node->data, (size_t)node->size);
+    if (node->size == 0 || node->data[node->size - 1] != '\n')
+        shell_println("");
+}
+
+static void do_touch(const char *arg)
+{
+    if (arg[0] == '\0') {
+        shell_println("usage: touch <file>");
+        return;
+    }
+    struct ramfs_node *node;
+    int rc = ramfs_create_file(shell_cwd(), arg, &node);
+    if (rc != RAMFS_OK)
+        fs_error("touch", arg, rc);
+}
+
+static void do_mkdir_cmd(const char *arg)
+{
+    if (arg[0] == '\0') {
+        shell_println("usage: mkdir <dir>");
+        return;
+    }
+    int rc = ramfs_mkdir(shell_cwd(), arg);
+    if (rc != RAMFS_OK)
+        fs_error("mkdir", arg, rc);
+}
+
+static void do_rm(const char *arg)
+{
+    if (arg[0] == '\0') {
+        shell_println("usage: rm <file>");
+        return;
+    }
+    struct ramfs_node *node = ramfs_resolve(shell_cwd(), arg);
+    if (!node) {
+        fs_error("rm", arg, RAMFS_ENOENT);
+        return;
+    }
+    if (ramfs_is_dir(node)) {
+        fs_error("rm", arg, RAMFS_EISDIR);
+        return;
+    }
+    int rc = ramfs_delete(shell_cwd(), arg);
+    if (rc != RAMFS_OK)
+        fs_error("rm", arg, rc);
+}
+
+static void do_write_cmd(const char *arg)
+{
+    char file[128];
+    uint32_t n = 0;
+    while (arg[n] && arg[n] != ' ' && arg[n] != '\t') {
+        if (n >= sizeof(file) - 1) {
+            shell_println("usage: write <file> <text>");
+            return;
+        }
+        file[n] = arg[n];
+        n++;
+    }
+    file[n] = '\0';
+    const char *text = arg + n;
+    while (*text == ' ' || *text == '\t')
+        text++;
+    if (file[0] == '\0' || *text == '\0') {
+        shell_println("usage: write <file> <text>");
+        return;
+    }
+    int rc = ramfs_write(shell_cwd(), file, text, strlen(text));
+    if (rc != RAMFS_OK)
+        fs_error("write", file, rc);
+}
+
 void commands_execute(const char *line)
 {
     const char *p = line;
@@ -270,7 +429,7 @@ void commands_execute(const char *line)
     } else if (strcmp(cmd, "clear") == 0) {
         shell_clear();
     } else if (strcmp(cmd, "uname") == 0) {
-        shell_println("Vezer 0.1.0-vezer x86_64");
+        shell_println("Vezer 0.2.0-vezer x86_64");
     } else if (strcmp(cmd, "cpuinfo") == 0) {
         print_cpuinfo();
     } else if (strcmp(cmd, "meminfo") == 0) {
@@ -281,6 +440,22 @@ void commands_execute(const char *line)
         do_peek(arg);
     } else if (strcmp(cmd, "glyph") == 0) {
         do_glyph(arg);
+    } else if (strcmp(cmd, "ls") == 0) {
+        do_ls(arg);
+    } else if (strcmp(cmd, "cd") == 0) {
+        do_cd(arg);
+    } else if (strcmp(cmd, "pwd") == 0) {
+        shell_println(shell_cwd_path());
+    } else if (strcmp(cmd, "cat") == 0) {
+        do_cat(arg);
+    } else if (strcmp(cmd, "touch") == 0) {
+        do_touch(arg);
+    } else if (strcmp(cmd, "mkdir") == 0) {
+        do_mkdir_cmd(arg);
+    } else if (strcmp(cmd, "rm") == 0) {
+        do_rm(arg);
+    } else if (strcmp(cmd, "write") == 0) {
+        do_write_cmd(arg);
     } else if (strcmp(cmd, "panic") == 0) {
         shell_println("panicking (panic command)...");
         panic("explicit panic via 'panic' command");

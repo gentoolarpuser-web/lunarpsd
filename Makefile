@@ -9,6 +9,8 @@ CFLAGS  := -std=gnu11 -ffreestanding -nostdlib -fno-builtin \
 KERNEL  := build/vezer.kernel
 ISO     := vezer.iso
 ISO_STAGING := build/iso
+INITRD  := initrd.tar
+ROOTFS_FILES := $(shell find rootfs -type f 2>/dev/null | sort)
 
 CFILES  := $(shell find src -name '*.c' | sort)
 HEADERS := $(shell find src -name '*.h' | sort)
@@ -20,7 +22,7 @@ OBJS    := $(AOBJS) $(COBJS)
 QEMU_FLAGS := -cdrom $(ISO) -serial stdio -no-reboot -no-shutdown \
               -d int,cpu_reset -D build/qemu.log
 
-.PHONY: all iso run clean
+.PHONY: all iso run clean initrd
 
 all: $(KERNEL)
 
@@ -36,9 +38,16 @@ build/%.ao: src/%.asm
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -x assembler -c $< -o $@
 
-iso: $(KERNEL) grub/grub.cfg
+initrd: $(INITRD)
+
+$(INITRD): $(ROOTFS_FILES)
+	tar --sort=name --owner=0 --group=0 --numeric-owner \
+	    --mtime='@1735689600' -cf $@ -C rootfs .
+
+iso: $(KERNEL) $(INITRD) grub/grub.cfg
 	@mkdir -p $(ISO_STAGING)/boot/grub
 	cp $(KERNEL) $(ISO_STAGING)/boot/vezer.kernel
+	cp $(INITRD) $(ISO_STAGING)/boot/initrd.tar
 	cp grub/grub.cfg $(ISO_STAGING)/boot/grub/grub.cfg
 	grub-mkrescue -o $(ISO) $(ISO_STAGING)
 
@@ -46,4 +55,4 @@ run: iso
 	qemu-system-x86_64 $(QEMU_FLAGS)
 
 clean:
-	rm -rf build $(ISO)
+	rm -rf build $(ISO) $(INITRD)

@@ -67,6 +67,10 @@ void pmm_init(uint64_t mb2_info_ptr)
     uint8_t *p = (uint8_t *)info + sizeof(*info);
     uint8_t *end = (uint8_t *)info + info->total_size;
     int saw_map = 0;
+    /* Module ranges are applied after the map is processed, so
+     * tag order cannot undo the reservation. */
+    uint64_t module_ranges[8][2];
+    uint32_t module_count = 0;
 
     while (p + sizeof(struct mb2_tag) <= end) {
         const struct mb2_tag *tag = (const struct mb2_tag *)p;
@@ -94,6 +98,14 @@ void pmm_init(uint64_t mb2_info_ptr)
                 }
                 saw_map = 1;
             }
+        } else if (tag->type == MB2_TAG_MODULE) {
+            const struct mb2_tag_module *mod = (const struct mb2_tag_module *)p;
+            if (mod->mod_end > mod->mod_start && module_count < 8) {
+                module_ranges[module_count][0] = mod->mod_start;
+                module_ranges[module_count][1] =
+                    (uint64_t)(mod->mod_end - mod->mod_start);
+                module_count++;
+            }
         }
         if (tag->type == MB2_TAG_END || tag->size == 0)
             break;
@@ -104,6 +116,8 @@ void pmm_init(uint64_t mb2_info_ptr)
         panic("PMM: no usable Multiboot2 memory map");
 
     /* Reservations on top of the usable map. */
+    for (uint32_t i = 0; i < module_count; i++)
+        reserve_range(module_ranges[i][0], module_ranges[i][1]);
     reserve_range(0, RESERVED_LOW_BYTES);
     reserve_range((uint64_t)(uintptr_t)__kernel_start,
                   (uint64_t)((uintptr_t)__kernel_end - (uintptr_t)__kernel_start));
