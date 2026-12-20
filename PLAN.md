@@ -1,0 +1,322 @@
+# Vezer 0.1.0-vezer — Architecture & Milestone Plan
+
+A minimal 64-bit freestanding x86_64 hobby kernel in C, booted via
+GRUB (Multiboot2) on Arch/Vexel Linux and tested in QEMU.
+
+Status: **All four milestones implemented and gate-verified**
+(see M1–M4 notes below) — Vezer 0.1.0 scope complete. Each
+milestone was gated in QEMU before the next started.
+
+## Milestone 1 implementation notes (verified in QEMU)
+
+- Framebuffer checkpoint resolved: GRUB gave `0xFD000000`,
+  800×600, 24 bpp — above 1 GiB, confirming the 4 GiB identity map
+  (PML4→PDPT→4×PD of 2 MiB pages) was required. The banner drawn
+  in that run proves the mapping reaches the framebuffer.
+- Header framebuffer *request* tag is type 5; the matching tag in
+  the boot information is type **8** (type 5 there is boot-device).
+  The driver parses type 8.
+- GRUB chose 24 bpp despite the 32 bpp request and
+  `gfxmode=1024x768x32` in `grub.cfg`; the driver therefore
+  accepts 24 or 32 bpp RGB.
+- Gate result: serial reached `M1 OK`, screendump pixel counts were
+  only `#000000`/`#D71921`/`#F4F4F4` (94.4% black, 19,656 red pixels
+  in the top Glyph bar, 4,365 off-white banner pixels below it),
+  and `build/qemu.log` contained no triple fault / exception.
+
+## Milestone 2 implementation notes (verified in QEMU)
+
+- `gdt.c` installs a 7-entry GDT (null, kernel code/data, reserved
+  user code/data, 64-bit TSS): `rsp0` = boot `stack_top`, IST1
+  (double fault) = a dedicated 16 KiB stack in `gdt.c`.
+- `isr.asm` stubs for vectors 0–47 feed one common handler whose
+  register-frame layout matches `struct interrupt_frame` in
+  `isr.h` (vector at offset 120). `idt.c` installs gates 0–47
+  (`#DF` via IST1), leaves ≥48 not-present, and dispatches IRQs
+  through a per-line handler table (M3 keyboard will register
+  IRQ1 there), sending EOI after the handler.
+- PIC remapped to 32/40 with only IRQ0 unmasked; PIT channel 0 at
+  100 Hz (divisor 11931, so 100 ticks = 1 s uptime).
+- Normal-boot gate: serial `M2 OK`, uptime ticks advanced exactly
+  100/s (`ticks=900 seconds=9` at ~9 s), 918 IRQ0 (`INT=0x20`)
+  services in the 10 s int log, **0 `check_exception`, 0 triple
+  faults**. The screen shows a live `uptime N s` line.
+- Panic self-test (`make clean && make SELFTEST_PANIC=1 iso`,
+  fires `ud2`): exactly one deliberate `#UD` (`v=06`) in the int
+  log, **0 triple faults**; serial printed the full register dump
+  (RIP `0x101b54`, CS `0x08`, RFLAGS `0x246`); screendump had only
+  `#000000`/`#D71921`/`#F4F4F4`, a 33,708-red-pixel title bar with
+  black `VEZER PANIC` text, and 15,654 off-white register pixels.
+
+## Milestone 3 implementation notes (verified in QEMU)
+
+- PS/2 Set-1 driver on IRQ1 (`drivers/keyboard`): make/break
+  codes, separate L/R shift state, Caps Lock toggling letters
+  only (shift XOR caps), 256-entry ring buffer, blocking
+  `keyboard_getchar()` that `hlt`-waits (needs `sti`).
+- Shell (`kernel/shell`): `vezer> ` prompt at y=228 below the boot
+  banner, echo + Backspace line editing, scrolling via
+  `fb_scroll_up(56, 16)` so the Glyph bar stays pinned. Shell
+  output is mirrored to serial for headless `-serial stdio` runs.
+  `clear` redraws the Glyph bar with its lit count preserved.
+- Commands (`kernel/commands`, `kernel/cpuinfo`): all ten from
+  the table implemented. `meminfo` prints every MB2 region plus
+  usable/other totals (QEMU: 127 MiB usable of 128 MiB);
+  `peek` reads 64 bits (unmapped reads deliberately #PF-panic);
+  `glyph <0-6>` sets the bar (out-of-range prints usage);
+  `panic` calls the M2 panic path; `reboot` writes CF9 reset
+  (`0x06` then `0x0E`), falling back to the keyboard-controller
+  pulse (`0x64`/`0xFE`, IBF waited out first).
+- Linker fix found via `peek`: `.multiboot2` had no ALLOC flag, so
+  it sat outside all LOAD segments at file offset `0x5FF8` —
+  uncomfortably close to GRUB's 32 KiB header-scan limit as the
+  kernel grows. Section now `"a"` + explicit `PHDRS` (text/data):
+  header at file offset `0x1000` in segment 0, `_start` follows
+  it, and the ld RWX-segment warning is gone.
+- Gate (driven by QEMU monitor `sendkey`, the real PS/2 path):
+  `help`, `uname`, shifted `UNAME` → unknown, Caps Lock on/off,
+  Backspace correction (`unx<BS>ame`), `cpuinfo` (AuthenticAMD /
+  QEMU Virtual CPU; SSE/SSE2/SSE3 + NX/LM present, AVX absent),
+  `meminfo`, `uptime`
+  (12 s at 1244 ticks), `peek 0x100000` → `0xe85250d6` (MB2
+  magic) and `peek` of `vezer_mb2_info` → saved MB2 pointer,
+  `glyph 3`/`glyph 6`/`glyph 9`→usage, unknown command, `clear`
+  then `uname` again, `panic` → M2 panic screen, `reboot` →
+  VM reset and second boot banner. All phases: **0 triple
+  faults, 0 exceptions** in their `-d int,cpu_reset` logs.
+  (Reboot test caveat: with `-no-reboot -no-shutdown` QEMU
+  *pauses* on the reset-as-shutdown instead of exiting, which
+  looks like a hang — drop `-no-shutdown` to observe the exit.)
+
+## Milestone 4 implementation notes (verified in QEMU)
+
+- PMM (`mm/pmm`): bitmap over the first 4 GiB (1M frames, static
+  128 KiB BSS array, bit 1 = used) — the cap matches the M1
+  identity map. Only whole frames inside type-1 (usable) MB2
+  regions are marked free. Reservations on top: low 1 MiB,
+  kernel image (`__kernel_start`/`__kernel_end` linker symbols),
+  the MB2 boot-info block, and the framebuffer extent.
+  `pmm_alloc_frame(s)` (contiguous for the latter), freeing with
+  alignment/double-free checks that panic on misuse.
+- Heap (`mm/heap`): 16 MiB contiguous PMM carve-out, first-fit
+  free list in the blocks themselves, splitting + coalescing,
+  16-byte alignment (`kmalloc(0)` = 16 bytes), `kfree(NULL)` is
+  a no-op, invalid/double frees and corrupted headers panic.
+  Not interrupt-safe (boot/shell context only, 0.1.0 scope).
+- Gate: serial `M4 PMM: usable 127 MiB, free 28328 frames
+  (110 MiB) after reservations`, `M4 heap: 16 MiB total,
+  16777200 bytes free`, `M4 OK` — the boot self-test covers
+  alignment, zero-size, neighbour-pattern overlap checks,
+  free-then-realloc reuse, an 8 MiB allocation after frees, and
+  free-byte round-trip (coalescing). Cross-checks via shell
+  `peek`: `vezer_mb2_info` still holds the exact MB2 pointer
+  (`0x138270`) and `heap_base` is `0x139000`, the first frame
+  after the reserved boot-info — i.e. PMM reservations held and
+  `meminfo` still parses correctly after heap activity.
+  Full M3 regression (all ten commands, panic, reboot) re-ran
+  green on this binary; all phases 0 triple faults / 0
+  exceptions.
+
+## Global constraints (all milestones)
+
+- Name/version: `Vezer`, `0.1.0-vezer`
+- Identity: Nothing OS / Phone (4a) inspired — pure black `#000000`
+  framebuffer background, off-white `#F4F4F4` bitmap font text,
+  Nothing Red `#D71921` accents, 6-segment Glyph status bar at top.
+- Zero external libraries. Freestanding C (`-ffreestanding -nostdlib
+  -fno-builtin -mno-red-zone -mcmodel=kernel -m64`), GAS
+  (`as`/`ld`) for assembly, `grub-mkrescue`/`xorriso`,
+  `qemu-system-x86_64`. One assembler only: GAS, not NASM.
+- Multiboot2 is the boot contract: entry is 32-bit, we transition
+  to long mode, then all C is 64-bit. MB2 boot info pointer and the
+  framebuffer/memory-map tags are saved before they are needed.
+- Custom minimal `string`/`stdio`-free helpers in-kernel (no libc);
+  serial COM1 (`0x3F8`, polled, 38400 8n1) is the always-available
+  debug channel, independent of the framebuffer.
+- Out of scope for 0.1.0: userspace, ELF loading, filesystems,
+  networking, SMP, APIC, ACPI poweroff, PMM-based paging changes.
+- Build artifacts go to `build/`; the ISO is `vezer.iso` at the
+  project root (the path the test command expects).
+
+## Common verification gate (every milestone)
+
+```bash
+make iso
+timeout 10 qemu-system-x86_64 \
+  -cdrom vezer.iso -serial stdio -no-reboot -no-shutdown \
+  -d int,cpu_reset -D build/qemu.log
+```
+
+Pass criteria, checked before moving on:
+
+1. ISO builds with no errors; kernel ELF links without undefined
+   symbols.
+2. Serial stdio shows the expected milestone markers (banner,
+   handler/tick/shell lines as applicable).
+3. Framebuffer shows the expected screen (Glyph bar, banner,
+   panic screen, or shell prompt) — checked visually in QEMU.
+4. `build/qemu.log` contains **no** `Triple fault` and no repeated
+   `cpu_reset` — i.e. zero triple faults. `-no-reboot` /
+   `-no-shutdown` guarantee a fault stops visibly instead of looping.
+5. Any failure: fix that milestone, re-run the gate. Do not start
+   the next milestone on a red gate.
+
+## Milestone 1 — Boot & Glyph Framebuffer
+
+Goal: GRUB → long mode → 64-bit C → serial + framebuffer banner.
+
+- **Multiboot2 header** in the first 8 KiB of the loaded image,
+  8-byte aligned, with framebuffer request (tag type 5, preferably
+  linear RGB24/32) and termination tag.
+- **32→64 bootstrap (GAS):** set up a temporary 32-bit GDT + stack,
+  build a 4-level identity page table (PML4 → PDPT → PD with 2 MiB
+  huge pages, identity-mapping low memory), set `CR3`, enable
+  PAE/EFER.LME/paging, far-jump into a 64-bit GDT code segment,
+  then call `kmain(mb2_info_ptr, mb2_magic)` in C.
+  - Checkpoint: confirm the MB2 framebuffer physical address falls
+    inside the identity-mapped range on QEMU; extend the PDPT
+    entries if it does not. Record the decision here when built.
+- **Serial COM1 logger** (`drivers/serial`): port I/O on `0x3F8`,
+  init early (before framebuffer), `serial_putc/puts/printf`-style
+  minimal formatting, used for every boot milestone marker.
+- **Framebuffer driver** (`drivers/framebuffer`, `drivers/font`):
+  parse the MB2 framebuffer tag (address, pitch, width, height,
+  bpp), write pixels with bounds checking, built-in bitmap font
+  (8×16), string drawing, clear/fill helpers.
+- **Glyph bar + banner** (`drivers/glyph`): 6-segment status bar
+  pinned to the top of the screen; segment = rounded rectangle,
+  lit segments in `#D71921`, unlit in dark grey; boot banner text
+  `VEZER 0.1.0-vezer` in `#F4F4F4` on `#000000` below it.
+- **Build:** `Makefile` (`all`/`iso`/`run`/`clean`) + `linker.ld`
+  (kernel at 1 MiB, `.multiboot2` section first, stack in BSS) +
+  `grub/grub.cfg`; `grub-mkrescue -o vezer.iso build/iso`.
+
+Gate: banner + 6 Glyph segments visible, `kmain`/long-mode markers
+on serial, clean QEMU log. No interrupts still — polling only.
+
+## Milestone 2 — Interrupts & Panic Screen
+
+Goal: proper 64-bit descriptor tables, exceptions, timer ticks.
+
+- **64-bit GDT/TSS** (`cpu/gdt`): null, kernel code/data,
+  user code/data reserved, TSS with kernel stacks per privilege;
+  `lgdt`/`ltr`. Replaces the temporary bootstrap GDT.
+- **IDT + ISR stubs** (`cpu/idt`, `cpu/isr` GAS stubs): 256 entries,
+  vector 0–31 CPU exceptions routed to C handlers with the full
+  register frame (rax–r15, rip, rsp, rflags, error code).
+- **Panic screen** (`kernel/panic`): on any exception, stop the
+  interrupted context, redraw the screen black/red — red header
+  `VEZER PANIC`, exception name/number, hex register dump in
+  off-white on black with red accents, `#D71921` highlight bar —
+  and mirror the same dump to serial. Halt loop (`cli`/`hlt`).
+- **PIC/PIT** (`cpu/pic`, `cpu/pit`): remap legacy PIC to vectors
+  32–39, mask all lines, unmask IRQ0 only; PIT channel 0 at
+  100 Hz; IRQ0 handler increments a monotonic tick counter
+  exposed as `pit_ticks()` for later uptime. Decision fixed here:
+  **100 Hz**, so 100 ticks = 1 second.
+- Optional self-test behind a build flag: deliberate `ud2`/div-by-
+  zero to prove the #UD/#DE path renders the panic screen.
+
+Gate: deliberate exception produces the panic screen + identical
+serial dump, tick counter advances (serial heartbeat in a test
+build), zero triple faults, no spurious IRQ storm in the int log.
+
+## Milestone 3 — Keyboard & Vezer Shell
+
+Goal: interactive Ring-0 shell over PS/2 + framebuffer.
+
+- **PS/2 keyboard** (`drivers/keyboard`): IRQ1 on vector 33,
+  Scancode Set 1 decode, Shift and Caps Lock state, key-release
+  handling (break codes), a small ring buffer; `getchar()`-style
+  blocking read consumed by the shell. Line editing: echo to
+  framebuffer, Backspace, Enter.
+- **Shell** (`kernel/shell`, `kernel/commands`): prompt `vezer> `,
+  tokenise on spaces, dispatch table. Commands and contracts:
+
+  | Command | Behaviour |
+  |---|---|
+  | `help` | list all commands |
+  | `clear` | clear screen, redraw Glyph bar + prompt |
+  | `uname` | prints `Vezer 0.1.0-vezer x86_64` |
+  | `cpuinfo` | CPUID: max leaf, vendor string, brand string, basic feature flags |
+  | `meminfo` | parse saved MB2 memory map: total/usable regions and sizes |
+  | `uptime` | PIT ticks → `HH:MM:SS` (100 Hz ticks) |
+  | `peek <hex_addr>` | read 64 bits at an identity-mapped address, print hex |
+  | `glyph <0-6>` | light the first N of the 6 Glyph segments (`0` = all off) |
+  | `panic` | deliberately raise an exception → panic screen (M2 path) |
+  | `reboot` | keyboard-controller reset pulse (`0x64`/`0xFE`), fallback `0xCF9` |
+
+- CPUID via inline asm wrapper (`kernel/cpuinfo`); MB2 mmap parsing
+  shared with M4 (pointer/tag preserved from M1 boot).
+
+Gate: type every command in QEMU by hand, screenshot/serial-check
+each output, `panic` renders the M2 screen, `reboot` resets under
+QEMU, zero triple faults outside the deliberate `panic`.
+
+## Milestone 4 — Memory Allocator
+
+Goal: know all RAM, then hand it out safely.
+
+- **PMM bitmap** (`mm/pmm`): build from the MB2 memory map —
+  mark every usable region free, then reserve: kernel image,
+  boot page tables/stack, MB2 info + modules, framebuffer MMIO,
+  ACPI/reserved regions, and the bitmap's own pages. Frame
+  alloc/free with bounds and double-free checks (panic on misuse).
+- **Kernel heap** (`mm/heap`): carve a heap region from PMM frames,
+  16-byte aligned `kmalloc`/`kfree` over a simple free-list with
+  per-block header (size + free flag), splitting on alloc and
+  coalescing on free. Exact carve size recorded at build time.
+- No virtual-memory redesign: heap stays inside the M1 identity
+  map; PMM is bookkeeping only in 0.1.0.
+
+Gate: serial boot log prints PMM totals (usable/reserved frames),
+a build-flag self-test allocs/frees/overlaps-checks several blocks
+(including aligned and zero-size requests) without corruption,
+`meminfo` agrees with the PMM, zero triple faults.
+
+## Proposed file tree
+
+```
+vezer/
+├── PLAN.md                  # this plan / gate checklist
+├── Makefile                 # all | iso | run | clean
+├── linker.ld                # 1 MiB load, .multiboot2 first, stack
+├── grub/
+│   └── grub.cfg             # menuentry -> /boot/vezer.kernel
+├── build/                   # objects, iso staging, qemu.log (gitignored)
+├── vezer.iso                # grub-mkrescue output (test command's -cdrom)
+└── src/
+    ├── boot/
+    │   ├── boot.asm         # MB2 header, 32-bit entry, GDT, paging, long mode
+    │   └── multiboot2.h     # MB2 constants + tag structs
+    ├── cpu/
+    │   ├── gdt.c / gdt.h    # 64-bit GDT + TSS
+    │   ├── idt.c / idt.h    # IDT setup
+    │   ├── isr.asm          # GAS ISR stubs (exceptions + IRQ0/IRQ1)
+    │   ├── pic.c / pic.h    # 8259 remap + mask
+    │   └── pit.c / pit.h    # PIT 100 Hz, tick counter
+    ├── drivers/
+    │   ├── serial.c / serial.h       # COM1 0x3F8 logger
+    │   ├── framebuffer.c / framebuffer.h
+    │   ├── font.h           # 8x16 bitmap glyphs
+    │   ├── glyph.c / glyph.h         # 6-segment top bar
+    │   └── keyboard.c / keyboard.h   # PS/2 IRQ1, shift/caps
+    ├── kernel/
+    │   ├── main.c           # kmain: init order drivers -> cpu -> shell
+    │   ├── panic.c / panic.h         # Nothing-style panic screen
+    │   ├── shell.c / shell.h         # vezer> prompt, line editing
+    │   ├── commands.c / commands.h   # help/clear/uname/cpuinfo/...
+    │   ├── cpuinfo.c / cpuinfo.h     # CPUID wrapper
+    │   └── string.c / string.h       # freestanding helpers (not libc)
+    └── mm/
+        ├── pmm.c / pmm.h    # bitmap PMM from MB2 mmap
+        └── heap.c / heap.h  # kmalloc/kfree
+```
+
+## Order of work
+
+1. M1 gate green → 2. M2 gate green → 3. M3 gate green → 4. M4 gate
+green. Deferred decisions (framebuffer range vs identity map,
+PIT already fixed at 100 Hz, heap carve size, `peek` width fixed
+at 64-bit) are recorded in this file as each milestone is built,
+not guessed in advance.

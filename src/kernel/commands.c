@@ -1,0 +1,294 @@
+#include "commands.h"
+#include "shell.h"
+#include "cpuinfo.h"
+#include "panic.h"
+#include "main.h"
+#include "string.h"
+#include "../boot/multiboot2.h"
+#include "../cpu/pit.h"
+#include "../cpu/io.h"
+#include "../drivers/glyph.h"
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+static void print_help(void)
+{
+    shell_println("available commands:");
+    shell_println("  help                show this help");
+    shell_println("  clear               clear the screen");
+    shell_println("  uname               print kernel name/version");
+    shell_println("  cpuinfo             print CPUID vendor/brand/features");
+    shell_println("  meminfo             print the Multiboot2 memory map");
+    shell_println("  uptime              print seconds since boot");
+    shell_println("  peek <hex_addr>     read 64 bits at an address");
+    shell_println("  glyph <0-6>         light N of the 6 Glyph segments");
+    shell_println("  panic               trigger the panic screen");
+    shell_println("  reboot              reset the machine");
+}
+
+static void print_cpuinfo(void)
+{
+    struct cpu_info info;
+    cpu_info_get(&info);
+
+    shell_print("vendor: ");
+    shell_println(info.vendor);
+    shell_print("brand: ");
+    shell_println(info.brand[0] ? info.brand : "(unknown)");
+    shell_print("max leaf: ");
+    shell_print_hex(info.max_leaf);
+    shell_println("");
+
+    uint32_t edx = info.leaf1_edx;
+    uint32_t ecx = info.leaf1_ecx;
+    shell_print("features:");
+#define FEAT_D(bitword, bit, token) \
+    do { if (bitword & (1u << (bit))) shell_print(" " token); } while (0)
+    FEAT_D(edx, 0, "FPU");
+    FEAT_D(edx, 4, "TSC");
+    FEAT_D(edx, 5, "MSR");
+    FEAT_D(edx, 6, "PAE");
+    FEAT_D(edx, 9, "APIC");
+    FEAT_D(edx, 12, "MTRR");
+    FEAT_D(edx, 23, "MMX");
+    FEAT_D(edx, 24, "FXSR");
+    FEAT_D(edx, 25, "SSE");
+    FEAT_D(edx, 26, "SSE2");
+    shell_println("");
+    FEAT_D(ecx, 0, "SSE3");
+    FEAT_D(ecx, 9, "SSSE3");
+    FEAT_D(ecx, 19, "SSE4.1");
+    FEAT_D(ecx, 20, "SSE4.2");
+    FEAT_D(ecx, 23, "POPCNT");
+    FEAT_D(ecx, 25, "AES");
+    FEAT_D(ecx, 28, "AVX");
+    FEAT_D(ecx, 30, "RDRAND");
+    FEAT_D(ecx, 31, "HYPERVISOR");
+    shell_println("");
+    shell_print("extended:");
+    FEAT_D(info.ext_edx, 20, "NX");
+    FEAT_D(info.ext_edx, 29, "LM");
+    shell_println("");
+#undef FEAT_D
+}
+
+static const char *mmap_type_name(uint32_t type)
+{
+    switch (type) {
+    case 1: return "usable";
+    case 2: return "reserved";
+    case 3: return "ACPI reclaimable";
+    case 4: return "ACPI NVS";
+    case 5: return "bad RAM";
+    default: return "unknown";
+    }
+}
+
+static void print_meminfo(void)
+{
+    const struct mb2_info_header *info =
+        (const struct mb2_info_header *)(uintptr_t)vezer_mb2_info;
+    uint8_t *p = (uint8_t *)info + sizeof(*info);
+    uint8_t *end = (uint8_t *)info + info->total_size;
+
+    while (p + sizeof(struct mb2_tag) <= end) {
+        const struct mb2_tag *tag = (const struct mb2_tag *)p;
+        if (tag->type == MB2_TAG_MEMORY_MAP) {
+            const struct mb2_tag_mmap *mmap = (const struct mb2_tag_mmap *)p;
+            if (mmap->entry_size < sizeof(struct mb2_mmap_entry)) {
+                shell_println("meminfo: bad memory-map entry size");
+                return;
+            }
+            uint32_t count = (mmap->size - sizeof(*mmap)) / mmap->entry_size;
+            const uint8_t *entry_ptr = p + sizeof(*mmap);
+            uint64_t usable = 0;
+            uint64_t total = 0;
+
+            shell_print("memory map: ");
+            shell_print_dec(count);
+            shell_println(" regions");
+            for (uint32_t i = 0; i < count; i++) {
+                const struct mb2_mmap_entry *e =
+                    (const struct mb2_mmap_entry *)(entry_ptr +
+                                                     (size_t)i * mmap->entry_size);
+                total += e->len;
+                if (e->type == 1)
+                    usable += e->len;
+                shell_print("  ");
+                shell_print_hex(e->addr);
+                shell_print(" len=");
+                shell_print_dec(e->len);
+                shell_print(" ");
+                shell_println(mmap_type_name(e->type));
+            }
+            shell_print("usable: ");
+            shell_print_dec(usable);
+            shell_print(" bytes (");
+            shell_print_dec(usable >> 20);
+            shell_println(" MiB)");
+            shell_print("other: ");
+            shell_print_dec(total - usable);
+            shell_println(" bytes");
+            return;
+        }
+        if (tag->type == MB2_TAG_END || tag->size == 0)
+            break;
+        p += (tag->size + 7u) & ~7u;
+    }
+    shell_println("meminfo: no memory map tag found");
+}
+
+static void print_uptime(void)
+{
+    uint64_t ticks = pit_ticks();
+    shell_print("uptime: ");
+    shell_print_dec(ticks / 100);
+    shell_print(" s (");
+    shell_print_dec(ticks);
+    shell_print(" ticks at 100 Hz)");
+    shell_println("");
+}
+
+static int hex_digit(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static bool parse_hex_u64(const char *s, uint64_t *out)
+{
+    while (*s == ' ' || *s == '\t')
+        s++;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+        s += 2;
+    if (hex_digit(*s) < 0)
+        return false;
+    uint64_t value = 0;
+    while (hex_digit(*s) >= 0) {
+        value = (value << 4) | (uint64_t)hex_digit(*s);
+        s++;
+    }
+    *out = value;
+    return true;
+}
+
+static bool parse_dec_u64(const char *s, uint64_t *out)
+{
+    while (*s == ' ' || *s == '\t')
+        s++;
+    if (*s < '0' || *s > '9')
+        return false;
+    uint64_t value = 0;
+    while (*s >= '0' && *s <= '9') {
+        value = value * 10 + (uint64_t)(*s - '0');
+        s++;
+    }
+    *out = value;
+    return true;
+}
+
+static void do_peek(const char *arg)
+{
+    uint64_t addr;
+    if (!parse_hex_u64(arg, &addr)) {
+        shell_println("usage: peek <hex_addr>");
+        return;
+    }
+    /* Identity-mapped read. An unmapped address deliberately
+     * lands on the M2 panic screen (#PF) — that is the contract. */
+    uint64_t value = *(volatile uint64_t *)(uintptr_t)addr;
+    shell_print_hex(addr);
+    shell_print(" = ");
+    shell_print_hex(value);
+    shell_println("");
+}
+
+static void do_glyph(const char *arg)
+{
+    uint64_t n;
+    if (!parse_dec_u64(arg, &n) || n > 6) {
+        shell_println("usage: glyph <0-6>");
+        return;
+    }
+    glyph_set_count((uint32_t)n);
+    shell_print("glyph: ");
+    shell_print_dec(n);
+    shell_println(" segment(s) lit");
+}
+
+static void reboot_delay(void)
+{
+    for (volatile uint32_t i = 0; i < 1000000u; i++)
+        ;
+}
+
+static void do_reboot(void)
+{
+    shell_println("rebooting...");
+    reboot_delay();
+
+    /* Chipset reset-control register (i440FX/Q35 in QEMU). */
+    outb(0xCF9, 0x06); /* soft reset */
+    reboot_delay();
+    outb(0xCF9, 0x0E); /* full reset */
+    reboot_delay();
+
+    /* Keyboard-controller reset pulse (wait for input buffer empty). */
+    while (inb(0x64) & 0x02)
+        ;
+    outb(0x64, 0xFE);
+    reboot_delay();
+    for (;;)
+        __asm__ volatile ("cli; hlt");
+}
+
+void commands_execute(const char *line)
+{
+    const char *p = line;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (*p == '\0')
+        return;
+
+    char cmd[32];
+    uint32_t n = 0;
+    while (*p && *p != ' ' && *p != '\t') {
+        if (n < sizeof(cmd) - 1)
+            cmd[n++] = *p;
+        p++;
+    }
+    cmd[n] = '\0';
+    while (*p == ' ' || *p == '\t')
+        p++;
+    const char *arg = p;
+
+    if (strcmp(cmd, "help") == 0) {
+        print_help();
+    } else if (strcmp(cmd, "clear") == 0) {
+        shell_clear();
+    } else if (strcmp(cmd, "uname") == 0) {
+        shell_println("Vezer 0.1.0-vezer x86_64");
+    } else if (strcmp(cmd, "cpuinfo") == 0) {
+        print_cpuinfo();
+    } else if (strcmp(cmd, "meminfo") == 0) {
+        print_meminfo();
+    } else if (strcmp(cmd, "uptime") == 0) {
+        print_uptime();
+    } else if (strcmp(cmd, "peek") == 0) {
+        do_peek(arg);
+    } else if (strcmp(cmd, "glyph") == 0) {
+        do_glyph(arg);
+    } else if (strcmp(cmd, "panic") == 0) {
+        shell_println("panicking (panic command)...");
+        panic("explicit panic via 'panic' command");
+    } else if (strcmp(cmd, "reboot") == 0) {
+        do_reboot();
+    } else {
+        shell_print("unknown command: ");
+        shell_println(cmd);
+        shell_println("type 'help' for available commands");
+    }
+}
