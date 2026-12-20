@@ -134,7 +134,8 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     vezer_mb2_magic = (uint32_t)mb2_magic;
 
     serial_init();
-    serial_puts("Vezer 0.2.0-vezer booting (M6: editor + history)\n");
+    serial_puts("LunarPSD 0.3.0 (Plain Standing Distro) booting on "
+                "Vezer 0.3.0-vezer\n");
     serial_puts("mb2 magic = ");
     serial_print_hex64((uint32_t)mb2_magic);
     serial_puts("\nmb2 info  = ");
@@ -158,28 +159,28 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
                   (unsigned int)fb->addr, fb->pitch, fb->width,
                   fb->height, fb->bpp);
 
-    fb_clear(FB_BLACK);
+    fb_clear(FB_DEEP_SPACE);
     glyph_init();
     glyph_set_count(6);
 
     uint32_t tx = 16;
     uint32_t ty = 56;
-    tx = fb_draw_string(tx, ty, "VEZER", FB_OFFWHITE, FB_BLACK, 3);
+    tx = fb_draw_string(tx, ty, "LUNARPSD", FB_REGOLITH, FB_DEEP_SPACE, 3);
     (void)tx;
-    fb_draw_string(16, ty + 56, "0.2.0-vezer  x86_64", FB_OFFWHITE, FB_BLACK, 2);
-    fb_draw_string(16, ty + 92, "multiboot2  long mode  serial com1",
-                   FB_OFFWHITE, FB_BLACK, 1);
+    fb_draw_string(16, ty + 56, "0.3.0-vezer  x86_64", FB_REGOLITH, FB_DEEP_SPACE, 2);
+    fb_draw_string(16, ty + 92, "plain standing distro  vezer kernel",
+                   FB_CRATER, FB_DEEP_SPACE, 1);
 
     uint32_t ly = ty + 124;
-    uint32_t lx = fb_draw_string(16, ly, "fb addr ", FB_RED, FB_BLACK, 1);
-    lx = fb_draw_uint_hex(lx, ly, fb->addr, FB_RED, FB_BLACK, 1);
-    lx = fb_draw_string(lx + 8, ly, "pitch ", FB_RED, FB_BLACK, 1);
-    fb_draw_uint_dec(lx, ly, fb->pitch, FB_RED, FB_BLACK, 1);
+    uint32_t lx = fb_draw_string(16, ly, "fb addr ", FB_EARTHSHINE, FB_DEEP_SPACE, 1);
+    lx = fb_draw_uint_hex(lx, ly, fb->addr, FB_EARTHSHINE, FB_DEEP_SPACE, 1);
+    lx = fb_draw_string(lx + 8, ly, "pitch ", FB_EARTHSHINE, FB_DEEP_SPACE, 1);
+    fb_draw_uint_dec(lx, ly, fb->pitch, FB_EARTHSHINE, FB_DEEP_SPACE, 1);
 
     fb_draw_string(16, 204, "gdt/tss  idt  pic  pit 100hz",
-                   FB_OFFWHITE, FB_BLACK, 1);
+                   FB_REGOLITH, FB_DEEP_SPACE, 1);
     fb_draw_string(16, 220, "pmm bitmap  heap kmalloc",
-                   FB_OFFWHITE, FB_BLACK, 1);
+                   FB_REGOLITH, FB_DEEP_SPACE, 1);
 
     serial_puts("M1 OK: long mode reached, framebuffer banner drawn\n");
 
@@ -214,6 +215,7 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     initrd_load(mb2_info);
     serial_puts("M5 OK: ramfs + initrd ready\n");
     serial_puts("M6 OK: history/cursor keys, edit editor, stat/heapinfo ready\n");
+    serial_puts("M7 OK: LunarPSD theme + flaner ready\n");
 
     __asm__ volatile ("sti");
     shell_run();

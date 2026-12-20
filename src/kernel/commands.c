@@ -12,6 +12,7 @@
 #include "../mm/pmm.h"
 #include "../mm/heap.h"
 #include "editor.h"
+#include "flaner.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -36,6 +37,7 @@ static void print_help(void)
     shell_println("  edit <file>         edit a file (Ctrl+S save, Ctrl+Q exit)");
     shell_println("  stat [path]         system/file information");
     shell_println("  heapinfo            PMM + heap usage");
+    shell_println("  flaner              LunarPSD system fetch");
     shell_println("  peek <hex_addr>     read 64 bits at an address");
     shell_println("  glyph <0-6>         light N of the 6 Glyph segments");
     shell_println("  panic               trigger the panic screen");
@@ -524,7 +526,7 @@ void commands_execute(const char *line)
     } else if (strcmp(cmd, "clear") == 0) {
         shell_clear();
     } else if (strcmp(cmd, "uname") == 0) {
-        shell_println("Vezer 0.2.0-vezer x86_64");
+        shell_println("Vezer 0.3.0-vezer x86_64");
     } else if (strcmp(cmd, "cpuinfo") == 0) {
         print_cpuinfo();
     } else if (strcmp(cmd, "meminfo") == 0) {
@@ -557,6 +559,8 @@ void commands_execute(const char *line)
         do_stat(arg);
     } else if (strcmp(cmd, "heapinfo") == 0) {
         print_pmm_heap_stats();
+    } else if (strcmp(cmd, "flaner") == 0) {
+        flaner_print();
     } else if (strcmp(cmd, "panic") == 0) {
         shell_println("panicking (panic command)...");
         panic("explicit panic via 'panic' command");

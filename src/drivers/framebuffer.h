@@ -2,10 +2,12 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#define FB_BLACK    0x000000u
-#define FB_OFFWHITE 0xF4F4F4u
-#define FB_RED      0xD71921u
-#define FB_DARKGREY 0x2B2B2Bu
+/* LunarPSD theme palette. */
+#define FB_DEEP_SPACE   0x07090Du /* background: Deep Space Void */
+#define FB_REGOLITH     0xE2E8F0u /* primary text: Regolith Silver */
+#define FB_CRATER       0x475569u /* borders/muted: Crater Slate */
+#define FB_EARTHSHINE   0x38BDF8u /* accent/prompt: Earthshine Cyan */
+#define FB_AMBER        0xF59E0Bu /* warning/panic: Telemetry Amber */
 
 struct framebuffer_info {
     uint64_t addr;

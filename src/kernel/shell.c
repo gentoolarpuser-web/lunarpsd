@@ -13,6 +13,7 @@
 
 static uint32_t cursor_x;
 static uint32_t cursor_y;
+static uint32_t shell_fg = FB_REGOLITH;
 static struct ramfs_node *cwd_node;
 static char cwd_path[128] = "/";
 
@@ -48,7 +49,7 @@ static void shell_putc(char c)
         shell_newline();
 
     char s[2] = {c, '\0'};
-    fb_draw_string(cursor_x, cursor_y, s, FB_OFFWHITE, FB_BLACK, 1);
+    fb_draw_string(cursor_x, cursor_y, s, shell_fg, FB_DEEP_SPACE, 1);
     serial_putc(c);
     cursor_x += LINE_WIDTH;
 }
@@ -97,9 +98,24 @@ int shell_set_cwd(struct ramfs_node *node)
 
 static void shell_print_prompt(void)
 {
-    shell_print("vezer:");
+    uint32_t saved = shell_fg;
+    shell_fg = FB_EARTHSHINE; /* prompt is the Earthshine accent */
+    shell_print("lunar:");
     shell_print(cwd_path);
     shell_print("> ");
+    shell_fg = saved;
+}
+
+void shell_get_cursor(uint32_t *x, uint32_t *y)
+{
+    *x = cursor_x;
+    *y = cursor_y;
+}
+
+void shell_set_cursor(uint32_t x, uint32_t y)
+{
+    cursor_x = x;
+    cursor_y = y;
 }
 
 void shell_print_dec(uint64_t value)
@@ -128,7 +144,7 @@ void shell_print_hex(uint64_t value)
 
 void shell_clear(void)
 {
-    fb_clear(FB_BLACK);
+    fb_clear(FB_DEEP_SPACE);
     glyph_draw(); /* preserves the lit-segment count */
     cursor_x = SHELL_MARGIN;
     cursor_y = SCROLL_TOP;
@@ -142,7 +158,7 @@ static uint32_t history_count;
 
 static uint32_t prompt_start_x(void)
 {
-    /* "vezer:" + cwd path + "> " */
+    /* "lunar:" + cwd path + "> " (also 6 chars, like "vezer:") */
     return SHELL_MARGIN + (6u + (uint32_t)strlen(cwd_path) + 2u) * LINE_WIDTH;
 }
 
@@ -152,7 +168,7 @@ static void erase_input_from_prompt(void)
     uint32_t start = prompt_start_x();
     if (fb->width > start + SHELL_MARGIN)
         fb_fill_rect(start, cursor_y, fb->width - SHELL_MARGIN - start,
-                     LINE_H, FB_BLACK);
+                     LINE_H, FB_DEEP_SPACE);
 }
 
 /* Redraw line[pos..] at the current cursor, clear any leftovers,
@@ -162,10 +178,10 @@ static void redraw_tail(const char *line, uint32_t len, uint32_t pos)
 {
     const struct framebuffer_info *fb = framebuffer_get();
     uint32_t end_x = fb_draw_string(cursor_x, cursor_y, line + pos,
-                                    FB_OFFWHITE, FB_BLACK, 1);
+                                    FB_REGOLITH, FB_DEEP_SPACE, 1);
     if (end_x < fb->width - SHELL_MARGIN)
         fb_fill_rect(end_x, cursor_y, fb->width - SHELL_MARGIN - end_x,
-                     LINE_H, FB_BLACK);
+                     LINE_H, FB_DEEP_SPACE);
     (void)len;
     cursor_x = prompt_start_x() + pos * LINE_WIDTH;
 }
@@ -325,7 +341,7 @@ void shell_run(void)
     cwd_node = ramfs_root();
     shell_set_cwd(cwd_node);
 
-    shell_println("Vezer shell -- type 'help'");
+    shell_println("LunarPSD shell -- type 'help'");
 
     char line[128];
     for (;;) {

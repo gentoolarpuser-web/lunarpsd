@@ -10,6 +10,7 @@ KERNEL  := build/vezer.kernel
 ISO     := vezer.iso
 ISO_STAGING := build/iso
 INITRD  := initrd.tar
+LUNAR_ISO := lunarpsd.iso
 ROOTFS_FILES := $(shell find rootfs -type f 2>/dev/null | sort)
 
 CFILES  := $(shell find src -name '*.c' | sort)
@@ -50,9 +51,10 @@ iso: $(KERNEL) $(INITRD) grub/grub.cfg
 	cp $(INITRD) $(ISO_STAGING)/boot/initrd.tar
 	cp grub/grub.cfg $(ISO_STAGING)/boot/grub/grub.cfg
 	grub-mkrescue -o $(ISO) $(ISO_STAGING)
+	ln -sf $(ISO) $(LUNAR_ISO)
 
 run: iso
 	qemu-system-x86_64 $(QEMU_FLAGS)
 
 clean:
-	rm -rf build $(ISO) $(INITRD)
+	rm -rf build $(ISO) $(INITRD) $(LUNAR_ISO)

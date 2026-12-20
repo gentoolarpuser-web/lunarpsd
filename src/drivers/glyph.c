@@ -36,11 +36,11 @@ void glyph_draw(void)
 
     for (uint32_t i = 0; i < 6; i++) {
         uint32_t x = margin + i * (seg_w + gap);
-        uint32_t color = (i < lit_count) ? FB_RED : FB_DARKGREY;
+        uint32_t color = (i < lit_count) ? FB_EARTHSHINE : FB_CRATER;
         fill_rounded_rect(x, y, seg_w, h, color);
     }
-    /* thin off-white rule under the bar */
-    fb_fill_rect(margin, y + h + 8, avail, 2, FB_OFFWHITE);
+    /* thin crater-slate rule under the bar */
+    fb_fill_rect(margin, y + h + 8, avail, 2, FB_CRATER);
 }
 
 void glyph_init(void)

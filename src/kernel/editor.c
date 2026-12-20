@@ -154,7 +154,7 @@ static void render(struct editor_state *st, const char *path)
     if (col0 >= st->view_col + cols)
         st->view_col = col0 - cols + 1;
 
-    fb_clear(FB_BLACK);
+    fb_clear(FB_DEEP_SPACE);
 
     /* Visible text lines. */
     uint64_t line_index = 0;
@@ -177,7 +177,7 @@ static void render(struct editor_state *st, const char *path)
             tmp[seg_len] = '\0';
             if (seg_len > 0)
                 fb_draw_string(TEXT_X, (uint32_t)screen_y, tmp,
-                               FB_OFFWHITE, FB_BLACK, 1);
+                               FB_REGOLITH, FB_DEEP_SPACE, 1);
         }
         if (line_end >= st->len)
             break;
@@ -189,29 +189,29 @@ static void render(struct editor_state *st, const char *path)
      * drawn black on it. */
     uint32_t cx = TEXT_X + (uint32_t)(col0 - st->view_col) * CHAR_W;
     uint32_t cy = EDITOR_TOP + (uint32_t)(cur_line - 1 - st->scroll_line) * LINE_H;
-    fb_fill_rect(cx, cy, CHAR_W, LINE_H, FB_OFFWHITE);
+    fb_fill_rect(cx, cy, CHAR_W, LINE_H, FB_REGOLITH);
     char cursor_char = ' ';
     if (st->pos < st->len && st->buf[st->pos] != '\n')
         cursor_char = st->buf[st->pos];
     char cs[2] = {cursor_char, '\0'};
-    fb_draw_string(cx, cy, cs, FB_BLACK, FB_OFFWHITE, 1);
+    fb_draw_string(cx, cy, cs, FB_DEEP_SPACE, FB_REGOLITH, 1);
 
     /* Top bar: EDIT <path> [+] */
-    fb_fill_rect(0, 0, fb->width, BAR_H, FB_RED);
-    uint32_t x = fb_draw_string(TEXT_X, 8, "EDIT ", FB_BLACK, FB_RED, 1);
-    x = fb_draw_string(x, 8, path, FB_BLACK, FB_RED, 1);
+    fb_fill_rect(0, 0, fb->width, BAR_H, FB_EARTHSHINE);
+    uint32_t x = fb_draw_string(TEXT_X, 8, "EDIT ", FB_DEEP_SPACE, FB_EARTHSHINE, 1);
+    x = fb_draw_string(x, 8, path, FB_DEEP_SPACE, FB_EARTHSHINE, 1);
     if (st->modified)
-        fb_draw_string(x, 8, " [+]", FB_BLACK, FB_RED, 1);
+        fb_draw_string(x, 8, " [+]", FB_DEEP_SPACE, FB_EARTHSHINE, 1);
 
     /* Bottom bar: Ln/Col + key hints */
     uint32_t by = fb->height - BAR_H;
-    fb_fill_rect(0, by, fb->width, BAR_H, FB_RED);
-    x = fb_draw_string(TEXT_X, by + 8, "Ln ", FB_BLACK, FB_RED, 1);
-    x = fb_draw_uint_dec(x, by + 8, cur_line, FB_BLACK, FB_RED, 1);
-    x = fb_draw_string(x, by + 8, "  Col ", FB_BLACK, FB_RED, 1);
-    x = fb_draw_uint_dec(x, by + 8, cur_col, FB_BLACK, FB_RED, 1);
+    fb_fill_rect(0, by, fb->width, BAR_H, FB_EARTHSHINE);
+    x = fb_draw_string(TEXT_X, by + 8, "Ln ", FB_DEEP_SPACE, FB_EARTHSHINE, 1);
+    x = fb_draw_uint_dec(x, by + 8, cur_line, FB_DEEP_SPACE, FB_EARTHSHINE, 1);
+    x = fb_draw_string(x, by + 8, "  Col ", FB_DEEP_SPACE, FB_EARTHSHINE, 1);
+    x = fb_draw_uint_dec(x, by + 8, cur_col, FB_DEEP_SPACE, FB_EARTHSHINE, 1);
     fb_draw_string(x, by + 8, "   Ctrl+S Save   Ctrl+Q Quit",
-                   FB_BLACK, FB_RED, 1);
+                   FB_DEEP_SPACE, FB_EARTHSHINE, 1);
 }
 
 void editor_edit(struct ramfs_node *cwd, const char *path,

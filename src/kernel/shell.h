@@ -12,7 +12,10 @@ void shell_print(const char *s);
 void shell_println(const char *s); /* s (if non-NULL) + newline */
 void shell_print_bytes(const void *data, size_t len);
 
-/* Current working directory (prompt shows `vezer:<path>> `). */
+void shell_get_cursor(uint32_t *x, uint32_t *y);
+void shell_set_cursor(uint32_t x, uint32_t y);
+
+/* Current working directory (prompt shows `lunar:<path>> `). */
 struct ramfs_node *shell_cwd(void);
 const char *shell_cwd_path(void);
 int shell_set_cwd(struct ramfs_node *node); /* 0 on success */

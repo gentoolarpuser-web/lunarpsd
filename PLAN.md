@@ -1,13 +1,14 @@
-# Vezer 0.2.0-vezer — Architecture & Milestone Plan
+# LunarPSD 0.3.0 (Vezer 0.3.0-vezer kernel) — Architecture & Milestone Plan
 
-A minimal 64-bit freestanding x86_64 hobby kernel in C, booted via
-GRUB (Multiboot2) on Arch/Vexel Linux and tested in QEMU.
+LunarPSD ("Plain Standing Distro") is a minimal 64-bit
+freestanding x86_64 OS running on the Vezer kernel, in C, booted
+via GRUB (Multiboot2) on Arch/Vexel Linux and tested in QEMU.
 
-Status: **Vezer 0.2.0 complete — M1–M6 implemented and
-gate-verified** (see M1–M6 notes below). Tags: `v0.1.0`
-(rollback point), `v0.2.0-m5` (M5 checkpoint), `v0.2.0` (this
-release). Each milestone was gated in QEMU before the next
-started.
+Status: **LunarPSD 0.3.0 complete — M1–M7 implemented and
+gate-verified** (see M1–M7 notes below). Tags: `v0.1.0`
+(rollback point), `v0.2.0-m5` (M5 checkpoint), `v0.2.0`,
+`v0.3.0` (this release). Each milestone was gated in QEMU
+before the next started.
 
 ## Milestone 1 implementation notes (verified in QEMU)
 
@@ -188,12 +189,50 @@ started.
   M5 suite re-run green — every phase 0 triple faults /
   0 exceptions. M1–M4 boot markers unchanged.
 
+## Milestone 7 — LunarPSD rebrand + `flaner` (verified in QEMU)
+
+- OS rebranded to LunarPSD ("Plain Standing Distro") on the
+  Vezer kernel `0.3.0-vezer`: GRUB menuentry `LunarPSD 0.3.0
+  (Vezer Kernel)`, prompt `lunar:<path>> ` in Earthshine Cyan,
+  boot banner `LUNARPSD / 0.3.0-vezer`, rootfs texts updated,
+  `uname` prints `Vezer 0.3.0-vezer x86_64`. Build still
+  produces `vezer.iso`, with `lunarpsd.iso` symlinked to it.
+- Lunar theme replaces the Nothing palette everywhere
+  (framebuffer constants renamed semantically): Deep Space
+  Void `#07090D` background, Regolith Silver `#E2E8F0` text,
+  Crater Slate `#475569` borders/muted labels and unlit Glyph
+  segments, Earthshine Cyan `#38BDF8` accent (lit Glyph
+  segments, prompt, editor bars with Deep Space text), and
+  Telemetry Amber `#F59E0B` panic bar/labels. The 6-segment
+  Glyph bar geometry is unchanged (19,656 accent px lit).
+- `flaner` (OpenIndiana-style wide fetch): 19-row × 34-col
+  crescent-moon ASCII art (lit limb in Regolith, shadow disc
+  and crater texture in Crater, `+` stars in Earthshine, `*`
+  stars in Amber, four-point sparkle overlays on bright
+  stars) beside a live telemetry column — `user@lunarpsd`,
+  OS/Kernel lines, uptime from PIT ticks, shell/editor
+  strings, ramfs node count (5 on a fresh boot), framebuffer
+  resolution, CPUID vendor+brand, PMM used/usable MiB with
+  free frames, and heap KiB used/total — plus a five-swatch
+  palette strip (Void/Regolith/Crater/Earthshine/Amber)
+  below. Rendered at the shell cursor with pre-scrolling,
+  mirrored line-by-line to serial.
+- Gate: `flaner` session (all telemetry lines live and
+  correctly formatted, palette strip and all five colours in
+  the screendump, prompt returns below the fetch and executes
+  `uname`), panic screen on Amber (33,708 bar px), `help`
+  listing, and the full M5 (27 PASS) and M6 (19 PASS) suites
+  re-run green on the rebranded binary — every phase
+  0 triple faults / 0 exceptions.
+
 ## Global constraints (all milestones)
 
-- Name/version: `Vezer`, `0.2.0-vezer`
-- Identity: Nothing OS / Phone (4a) inspired — pure black `#000000`
-  framebuffer background, off-white `#F4F4F4` bitmap font text,
-  Nothing Red `#D71921` accents, 6-segment Glyph status bar at top.
+- Name/version: `LunarPSD`, kernel `Vezer 0.3.0-vezer`
+- Identity: Lunar theme — Deep Space Void `#07090D` background,
+  Regolith Silver `#E2E8F0` text, Crater Slate `#475569`
+  borders/muted labels, Earthshine Cyan `#38BDF8` accent and
+  prompt, Telemetry Amber `#F59E0B` panic accent,
+  6-segment Glyph status bar at top.
 - Zero external libraries. Freestanding C (`-ffreestanding -nostdlib
   -fno-builtin -mno-red-zone -mcmodel=kernel -m64`), GAS
   (`as`/`ld`) for assembly, `grub-mkrescue`/`xorriso`,

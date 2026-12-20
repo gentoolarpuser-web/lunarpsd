@@ -36,9 +36,9 @@ static void serial_reg(const char *name, uint64_t value)
 static uint32_t draw_label_value(uint32_t x, uint32_t y, const char *label,
                                  uint64_t value, uint32_t scale)
 {
-    x = fb_draw_string(x, y, label, FB_RED, FB_BLACK, scale);
-    x = fb_draw_string(x, y, " ", FB_RED, FB_BLACK, scale);
-    return fb_draw_uint_hex(x, y, value, FB_OFFWHITE, FB_BLACK, scale);
+    x = fb_draw_string(x, y, label, FB_AMBER, FB_DEEP_SPACE, scale);
+    x = fb_draw_string(x, y, " ", FB_AMBER, FB_DEEP_SPACE, scale);
+    return fb_draw_uint_hex(x, y, value, FB_REGOLITH, FB_DEEP_SPACE, scale);
 }
 
 static void render_panic_screen(struct interrupt_frame *frame,
@@ -48,23 +48,23 @@ static void render_panic_screen(struct interrupt_frame *frame,
     if (fb->width == 0)
         return;
 
-    fb_clear(FB_BLACK);
+    fb_clear(FB_DEEP_SPACE);
 
     /* Red title bar: black VEZER PANIC on Nothing Red. */
-    fb_fill_rect(0, 0, fb->width, 44, FB_RED);
-    fb_draw_string(16, 8, "VEZER PANIC", FB_BLACK, FB_RED, 2);
+    fb_fill_rect(0, 0, fb->width, 44, FB_AMBER);
+    fb_draw_string(16, 8, "VEZER PANIC", FB_DEEP_SPACE, FB_AMBER, 2);
 
     uint32_t y = 60;
     if (message) {
-        fb_draw_string(16, y, message, FB_OFFWHITE, FB_BLACK, 1);
+        fb_draw_string(16, y, message, FB_REGOLITH, FB_DEEP_SPACE, 1);
         y += 24;
     }
     if (frame->vector < 32) {
-        uint32_t x = fb_draw_string(16, y, "EXCEPTION ", FB_RED, FB_BLACK, 1);
-        x = fb_draw_uint_dec(x, y, frame->vector, FB_OFFWHITE, FB_BLACK, 1);
-        x = fb_draw_string(x, y, "  ", FB_OFFWHITE, FB_BLACK, 1);
+        uint32_t x = fb_draw_string(16, y, "EXCEPTION ", FB_AMBER, FB_DEEP_SPACE, 1);
+        x = fb_draw_uint_dec(x, y, frame->vector, FB_REGOLITH, FB_DEEP_SPACE, 1);
+        x = fb_draw_string(x, y, "  ", FB_REGOLITH, FB_DEEP_SPACE, 1);
         fb_draw_string(x, y, exception_names[frame->vector],
-                       FB_OFFWHITE, FB_BLACK, 1);
+                       FB_REGOLITH, FB_DEEP_SPACE, 1);
         y += 20;
     }
 
@@ -93,7 +93,7 @@ static void render_panic_screen(struct interrupt_frame *frame,
     }
 
     fb_draw_string(16, y + 5 * 20 + 16, "SYSTEM HALTED",
-                   FB_RED, FB_BLACK, 1);
+                   FB_AMBER, FB_DEEP_SPACE, 1);
 }
 
 static void panic_common(struct interrupt_frame *frame,const char *message)
