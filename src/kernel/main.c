@@ -134,8 +134,8 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     vezer_mb2_magic = (uint32_t)mb2_magic;
 
     serial_init();
-    serial_puts("LunarPSD 0.3.0 (Plain Standing Distro) booting on "
-                "Vezer 0.3.0-vezer\n");
+    serial_puts("LunarPSD 0.4.0 (Plain Standing Distro) booting on "
+                "Vezer 0.4.0-vezer\n");
     serial_puts("mb2 magic = ");
     serial_print_hex64((uint32_t)mb2_magic);
     serial_puts("\nmb2 info  = ");
@@ -167,7 +167,7 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     uint32_t ty = 56;
     tx = fb_draw_string(tx, ty, "LUNARPSD", FB_REGOLITH, FB_DEEP_SPACE, 3);
     (void)tx;
-    fb_draw_string(16, ty + 56, "0.3.0-vezer  x86_64", FB_REGOLITH, FB_DEEP_SPACE, 2);
+    fb_draw_string(16, ty + 56, "0.4.0-vezer  x86_64", FB_REGOLITH, FB_DEEP_SPACE, 2);
     fb_draw_string(16, ty + 92, "plain standing distro  vezer kernel",
                    FB_CRATER, FB_DEEP_SPACE, 1);
 

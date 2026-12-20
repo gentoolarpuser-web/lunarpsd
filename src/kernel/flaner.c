@@ -10,68 +10,97 @@
 #include "../fs/ramfs.h"
 #include <stddef.h>
 
-#define ART_ROWS 19u
-#define ART_COLS 34u
+#define ART_ROWS 20u
+#define ART_COLS 36u
 #define LINE_H 16u
 #define CHAR_W 8u
 #define START_X 16u
-#define TELE_X (START_X + ART_COLS * CHAR_W + 16u)
+#define ART_TELE_GAP 32u /* 4 character cells between art and telemetry */
+#define TELE_X (START_X + ART_COLS * CHAR_W + ART_TELE_GAP)
 #define SCROLL_TOP 56u
-#define PALETTE_GAP 16u
+#define PALETTE_GAP 20u
 #define PALETTE_H 20u
 #define TOTAL_H (ART_ROWS * 16u + PALETTE_GAP + PALETTE_H + 4u + 16u + 16u)
 
+/* Moon art: shading @ # % + : . ; stars * + . o .
+ * moon_class marks each cell as moon ('M') or star ('S') so that
+ * shared characters (+ and .) get the right palette in each role. */
 static const char *const moon_art[ART_ROWS] = {
-    "  .                 *",
-    "         +                .",
-    "     .                         +",
-    "*                            .",
-    "           o##::::::             +",
-    "         ####::::::.::",
-    "       #####::.:::::::::",
-    " .    ##o##:::::::::.::::",
-    "      #####::::.:::::::::     *",
-    "     ####o#::::::::::.::::",
-    "      #####:::::.::::::::        .",
-    "      ####o.::::::::::.::",
-    "       #####:::::.::::::",
-    "         ##o#:::::::::",
-    "           ###::::.:          .",
-    "   +                    *",
-    "        .",
-    "            .                   +",
-    "      .             +      *",
+    " .               *",
+    "        +                 .",
+    "*                                +",
+    "    .       ###@%%%:::        o",
+    "         ##@##%%::::::::.          +",
+    "       @#+##%#%::::.:::::::",
+    " .    ##o#%#@%.::::::::::.::     .",
+    "     ###@#+#%:::::::.::::::::",
+    "    @o%#####%::.::::::::::.:::    *",
+    "    %####@#%%::::::::.::::::::",
+    "+   #@#####%%:::.::::::::::.::",
+    "    #####o@%%:::::::::.:::::::",
+    "     #@##%##%::::.::::::::::.      .",
+    "      o%###@#%:::::::::.::::",
+    "  o    @#####o%:::.::::::::",
+    "         ###@#%%::::::::.      +",
+    "            %###%%%.::       .",
+    "      +               *",
+    "             .                    +",
+    "         .          o      *",
 };
 
-/* Bright-star cells (col,row) overdrawn as four-point sparkles. */
-static const struct { uint32_t col; uint32_t row; uint32_t color; } sparkles[] = {
-    {20, 0, FB_AMBER},
-    {0, 3, FB_EARTHSHINE},
-    {30, 8, FB_AMBER},
-    {24, 15, FB_EARTHSHINE},
+static const char *const moon_class[ART_ROWS] = {
+    " S               S",
+    "        S                 S",
+    "S                                S",
+    "    S       MMMMMMMMM        S",
+    "         MMMMMMMMMMMMMMM          S",
+    "       MMMMMMMMMMMMMMMMMMM",
+    " S    MMMMMMMMMMMMMMMMMMMM     S",
+    "     MMMMMMMMMMMMMMMMMMMMMM",
+    "    MMMMMMMMMMMMMMMMMMMMMMMM    S",
+    "    MMMMMMMMMMMMMMMMMMMMMMMM",
+    "S   MMMMMMMMMMMMMMMMMMMMMMMM",
+    "    MMMMMMMMMMMMMMMMMMMMMMMM",
+    "     MMMMMMMMMMMMMMMMMMMMMM      S",
+    "      MMMMMMMMMMMMMMMMMMM",
+    "  S    MMMMMMMMMMMMMMMMMM",
+    "         MMMMMMMMMMMMMM       S",
+    "            MMMMMMMMMM       S",
+    "      S               S",
+    "             S                    S",
+    "         S          S      S",
 };
 
-static uint32_t art_color(char c)
+static uint32_t art_color(char c, char cls)
 {
-    if (c == '#' || c == 'o' || c == '@')
-        return FB_REGOLITH;
-    if (c == '+')
-        return FB_EARTHSHINE;
-    if (c == '*')
-        return FB_AMBER;
-    if (c == ':' || c == '.')
-        return FB_CRATER;
-    return FB_DEEP_SPACE;
+    if (cls == 'S') { /* starfield */
+        switch (c) {
+        case '*': return FB_AMBER;
+        case 'o': return FB_AMBER;
+        case '+': return FB_EARTHSHINE;
+        default:  return FB_CRATER; /* '.' dust */
+        }
+    }
+    switch (c) { /* moon shading */
+    case '@': return FB_REGOLITH;
+    case '#': return FB_REGOLITH;
+    case '%': return FB_REGOLITH;
+    case '+': return FB_CRATER;
+    case ':': return FB_CRATER;
+    case '.': return FB_CRATER;
+    default:  return FB_DEEP_SPACE;
+    }
 }
 
-static void draw_art_line(const char *line, uint32_t x, uint32_t y)
+static void draw_art_line(const char *line, const char *cls, uint32_t x, uint32_t y)
 {
     uint32_t i = 0;
     while (line[i]) {
-        uint32_t color = art_color(line[i]);
+        uint32_t color = art_color(line[i], cls ? cls[i] : 'M');
         char run[40];
         uint32_t n = 0;
-        while (line[i] && art_color(line[i]) == color && n < sizeof(run) - 1) {
+        while (line[i] && art_color(line[i], cls ? cls[i] : 'M') == color &&
+               n < sizeof(run) - 1) {
             run[n++] = line[i++];
         }
         run[n] = '\0';
@@ -184,15 +213,15 @@ void flaner_print(void)
     p = append_dec(heap_buf, sizeof(heap_buf), p, heap_total / 1024u);
     append_str(heap_buf, sizeof(heap_buf), p, " KiB");
 
-    /* Telemetry rows 0..12 (label "" rows are header/separator). */
+    /* Telemetry rows 0..12 (rows 1 and 12 are separators). */
     const char *labels[13] = {
         "", "", "OS: ", "Kernel: ", "Uptime: ", "Shell: ", "Editor: ",
         "Filesystem: ", "Resolution: ", "CPU: ", "Memory: ", "Heap: ", "",
     };
     const char *values[13] = {
         "user@lunarpsd", "-------------",
-        "LunarPSD 0.3.0 (Plain Standing Distro)",
-        "Vezer 0.3.0-vezer x86_64",
+        "LunarPSD 0.4.0 (Plain Standing Distro)",
+        "Vezer 0.4.0-vezer x86_64",
         uptime_buf, "lunar-sh (built-in)", "edit (modal framebuffer)",
         fs_buf, res_buf, cpu_buf, mem_buf, heap_buf, "-------------",
     };
@@ -200,7 +229,7 @@ void flaner_print(void)
     /* --- render art + telemetry side by side --- */
     for (uint32_t row = 0; row < ART_ROWS; row++) {
         uint32_t y = start_y + row * LINE_H;
-        draw_art_line(moon_art[row], START_X, y);
+        draw_art_line(moon_art[row], moon_class[row], START_X, y);
 
         serial_puts(moon_art[row]);
         serial_puts("  ");
@@ -224,6 +253,12 @@ void flaner_print(void)
         serial_putc('\n');
     }
 
+    /* Bright-star sparkle overlays. */
+    static const struct { uint32_t col; uint32_t row; uint32_t color; } sparkles[] = {
+        {17, 0, FB_AMBER},
+        {0, 2, FB_EARTHSHINE},
+        {35, 4, FB_EARTHSHINE},
+    };
     for (size_t i = 0; i < sizeof(sparkles) / sizeof(sparkles[0]); i++) {
         uint32_t cx = START_X + sparkles[i].col * CHAR_W + 4;
         uint32_t cy = start_y + sparkles[i].row * LINE_H + 8;

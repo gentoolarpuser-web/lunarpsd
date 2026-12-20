@@ -12,14 +12,17 @@ mb2_header_start:
     .long mb2_header_end - mb2_header_start
     .long -(0xe85250d6 + 0 + (mb2_header_end - mb2_header_start))
 
-    /* Framebuffer tag (type 5): prefer 32 bpp, any size GRUB offers. */
+    /* Framebuffer tag (type 5): request 1024x768x32. GRUB may hand
+     * back a different mode (QEMU's VBE set can lack it); the C
+     * driver accepts any width/height and 24 or 32 bpp, so that
+     * fallback is graceful. */
     .align 8
     .short 5                      /* type */
     .short 0                      /* flags */
     .long 20                      /* size of this tag */
-    .long 0                       /* width:  no preference */
-    .long 0                       /* height: no preference */
-    .long 32                      /* depth:  32 bpp */
+    .long 1024                    /* width  */
+    .long 768                     /* height */
+    .long 32                      /* depth  */
 
     /* End tag */
     .align 8

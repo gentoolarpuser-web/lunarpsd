@@ -86,6 +86,15 @@ int keyboard_getkey(void)
     return key;
 }
 
+int keyboard_trygetkey(int *key)
+{
+    if (buffer_head == buffer_tail)
+        return 0;
+    *key = buffer[buffer_tail];
+    buffer_tail = (buffer_tail + 1) % BUFFER_SIZE;
+    return 1;
+}
+
 static void keyboard_irq_handler(struct interrupt_frame *frame)
 {
     (void)frame;

@@ -4,11 +4,11 @@ LunarPSD ("Plain Standing Distro") is a minimal 64-bit
 freestanding x86_64 OS running on the Vezer kernel, in C, booted
 via GRUB (Multiboot2) on Arch/Vexel Linux and tested in QEMU.
 
-Status: **LunarPSD 0.3.0 complete — M1–M7 implemented and
-gate-verified** (see M1–M7 notes below). Tags: `v0.1.0`
+Status: **LunarPSD 0.4.0 complete — M1–M8 implemented and
+gate-verified** (see M1–M8 notes below). Tags: `v0.1.0`
 (rollback point), `v0.2.0-m5` (M5 checkpoint), `v0.2.0`,
-`v0.3.0` (this release). Each milestone was gated in QEMU
-before the next started.
+`v0.3.0`, `v0.4.0` (this release). Each milestone was gated in
+QEMU before the next started.
 
 ## Milestone 1 implementation notes (verified in QEMU)
 
@@ -225,9 +225,43 @@ before the next started.
   re-run green on the rebranded binary — every phase
   0 triple faults / 0 exceptions.
 
+## Milestone 8 — 0.4.0: sharper display, new moon, life + calc
+
+- Resolution: the Multiboot2 framebuffer request tag now asks
+  for 1024x768x32 (`grub.cfg` gfxmode list falls back through
+  1024x768x32 → 1024x768 → 800x600x32 → 800x600 → auto). QEMU now
+  delivers 1024x768x32 (pitch 4096), giving 128x48 character
+  cells; the driver and Glyph bar already scale with width, so
+  an 800x600x24 fallback remains graceful.
+- `flaner` art redesigned: 20 rows × 36 cols, larger smooth
+  crescent with layered crater shading (`@ # %` Regolith,
+  `+ : .` Crater) and a starfield (`* + . o`) in Earthshine and
+  Amber. Because `+` and `.` are both shading and star glyphs,
+  every art row carries a parallel class row (moon/star) so the
+  palette is chosen by role, not just character. Telemetry
+  column moved out by 32 px (4 cells) for breathing room.
+- `life`: full-screen Conway's Game of Life, Earthshine cells on
+  Deep Space, toroidal edges, 8 px cells sized from the live
+  framebuffer, 80 ms generations on the PIT clock, header line
+  with state/generation. Space pauses (and steps while paused),
+  `r` randomizes and resumes, `q` frees the grids, restores the
+  shell screen and returns to the prompt.
+- `calc <expr>`: recursive-descent integer evaluator (decimal
+  and 0x hex literals, `+ - * / %`, parentheses, unary minus),
+  printing signed decimal plus 64-bit hex; explicit division-by-
+  zero and syntax errors.
+- Gate: `calc` cases (hex, product, parens, modulo, negative,
+  0x10*0x10, div-by-zero, incomplete expr, no-arg usage) all
+  correct; `life` screendump had 71,885 Earthshine px and the
+  Space/Space/r key path and `q` → prompt → `uname` all worked;
+  `flaner` suite re-ran green at 1024x768x32 (all five palette
+  colours in the screendump, 43,564 amber px on the panic bar);
+  full M5 and M6 suites green at the new resolution. Every
+  session: 0 triple faults / 0 exceptions.
+
 ## Global constraints (all milestones)
 
-- Name/version: `LunarPSD`, kernel `Vezer 0.3.0-vezer`
+- Name/version: `LunarPSD`, kernel `Vezer 0.4.0-vezer`
 - Identity: Lunar theme — Deep Space Void `#07090D` background,
   Regolith Silver `#E2E8F0` text, Crater Slate `#475569`
   borders/muted labels, Earthshine Cyan `#38BDF8` accent and

@@ -16,3 +16,7 @@ void keyboard_init(void);
 /* Blocking read of the next key event. Waits with hlt, so
  * interrupts (sti) must be enabled. */
 int keyboard_getkey(void);
+
+/* Non-blocking read: 1 and *key filled if an event is buffered,
+ * 0 if none is available. Used by interactive full-screen apps. */
+int keyboard_trygetkey(int *key);
