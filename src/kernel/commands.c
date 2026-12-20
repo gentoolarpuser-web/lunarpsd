@@ -18,6 +18,8 @@
 #include "process.h"
 #include "lpkg.h"
 #include "../gui/dream.h"
+
+int linuxkpi_test(void); /* src/linuxkpi/test.c */
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -48,6 +50,7 @@ static void print_help(void)
     shell_println("  exec <path> [args]  run a static Linux x86_64 ELF from ramfs");
     shell_println("  lpkg <cmd>          package manager (list/search/install/...)");
     shell_println("  dream               LunarDream window manager (also: gui)");
+    shell_println("  linuxkpi_test       LinuxKPI shim self-test");
     shell_println("  <cmd>               run an installed package from /bin");
     shell_println("  peek <hex_addr>     read 64 bits at an address");
     shell_println("  glyph <0-6>         light N of the 6 Glyph segments");
@@ -721,6 +724,8 @@ void commands_execute(const char *line)
         lpkg_execute(arg);
     } else if (strcmp(cmd, "dream") == 0 || strcmp(cmd, "gui") == 0) {
         dream_run();
+    } else if (strcmp(cmd, "linuxkpi_test") == 0) {
+        linuxkpi_test();
     } else if (strcmp(cmd, "life") == 0) {
         life_run();
     } else if (strcmp(cmd, "calc") == 0) {

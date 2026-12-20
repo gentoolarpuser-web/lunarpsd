@@ -4,7 +4,7 @@ OBJCOPY := objcopy
 
 CFLAGS  := -std=gnu11 -ffreestanding -nostdlib -fno-builtin \
            -fno-stack-protector -fno-pie -m64 -mcmodel=kernel \
-           -mno-red-zone -Wall -Wextra -Isrc
+           -mno-red-zone -Wall -Wextra -Isrc -Isrc/linuxkpi/include
 
 KERNEL  := build/vezer.kernel
 ISO     := vezer.iso
