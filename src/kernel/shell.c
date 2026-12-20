@@ -172,8 +172,19 @@ static void ansi_dispatch(char final)
     }
 }
 
+static shell_output_fn custom_output;
+
+void shell_set_output(shell_output_fn fn)
+{
+    custom_output = fn;
+}
+
 static void shell_putc(char c)
 {
+    if (custom_output) {
+        custom_output(c);
+        return;
+    }
     if (ansi_state == 1) {
         ansi_state = (c == '[') ? 2 : 0;
         if (ansi_state == 2)

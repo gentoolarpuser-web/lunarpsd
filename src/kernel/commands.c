@@ -17,6 +17,7 @@
 #include "calc.h"
 #include "process.h"
 #include "lpkg.h"
+#include "../gui/dream.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -46,6 +47,7 @@ static void print_help(void)
     shell_println("  calc <expr>         integer math (dec/hex, + - * / % ())");
     shell_println("  exec <path> [args]  run a static Linux x86_64 ELF from ramfs");
     shell_println("  lpkg <cmd>          package manager (list/search/install/...)");
+    shell_println("  dream               LunarDream window manager (also: gui)");
     shell_println("  <cmd>               run an installed package from /bin");
     shell_println("  peek <hex_addr>     read 64 bits at an address");
     shell_println("  glyph <0-6>         light N of the 6 Glyph segments");
@@ -678,7 +680,7 @@ void commands_execute(const char *line)
     } else if (strcmp(cmd, "clear") == 0) {
         shell_clear();
     } else if (strcmp(cmd, "uname") == 0) {
-        shell_println("Vezer 0.6.2-vezer x86_64");
+        shell_println("Vezer 0.7.0-vezer x86_64");
     } else if (strcmp(cmd, "cpuinfo") == 0) {
         print_cpuinfo();
     } else if (strcmp(cmd, "meminfo") == 0) {
@@ -717,6 +719,8 @@ void commands_execute(const char *line)
         do_exec(arg);
     } else if (strcmp(cmd, "lpkg") == 0) {
         lpkg_execute(arg);
+    } else if (strcmp(cmd, "dream") == 0 || strcmp(cmd, "gui") == 0) {
+        dream_run();
     } else if (strcmp(cmd, "life") == 0) {
         life_run();
     } else if (strcmp(cmd, "calc") == 0) {

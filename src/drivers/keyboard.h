@@ -1,4 +1,5 @@
 #pragma once
+#include <stdint.h>
 
 /* PS/2 keyboard (Scancode Set 1) on IRQ1. Register the handler and
  * unmask IRQ1; key events land in a ring buffer read by
@@ -10,6 +11,20 @@
 #define KEY_LEFT  258
 #define KEY_RIGHT 259
 #define KEY_DELETE 260
+
+/* Alt+<key> is reported as KEY_ALT_BASE + scancode (or
+ * KEY_ALT_SHIFT_BASE + scancode when Shift is held too), so the WM
+ * can bind Alt+Enter, Alt+Q, Alt+Tab, Alt+T, Alt+Shift+E. */
+#define KEY_ALT_BASE 512
+#define KEY_ALT_SHIFT_BASE 768
+
+int keyboard_alt_held(void);
+
+/* Both IRQ1 and IRQ12 call this: it reads one byte from the 8042 and
+ * routes it to the keyboard or mouse by the status bit, so neither
+ * device's byte can be stranded behind the other's IRQ. */
+void ps2_irq_dispatch(void);
+void keyboard_handle_scancode(uint8_t scancode);
 
 void keyboard_init(void);
 

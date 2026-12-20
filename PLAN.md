@@ -1,15 +1,15 @@
-# LunarPSD 0.6.2 (Vezer 0.6.2-vezer kernel) — Architecture & Milestone Plan
+# LunarPSD 0.7.0 (Vezer 0.7.0-vezer kernel) — Architecture & Milestone Plan
 
 LunarPSD ("Plain Standing Distro") is a minimal 64-bit
 freestanding x86_64 OS running on the Vezer kernel, in C, booted
 via GRUB (Multiboot2) on Arch/Vexel Linux and tested in QEMU.
 
-Status: **LunarPSD 0.6.2 complete — M1–M12 implemented and
-gate-verified** (see M1–M12 notes below). Tags: `v0.1.0`
+Status: **LunarPSD 0.7.0 complete — M1–M13 implemented and
+gate-verified** (see M1–M13 notes below). Tags: `v0.1.0`
 (rollback point), `v0.2.0-m5` (M5 checkpoint), `v0.2.0`,
-`v0.3.0`, `v0.4.0`, `v0.5.0`, `v0.6.0`, `v0.6.1`, `v0.6.2`
-(this release). Each milestone was gated in QEMU before the next
-started.
+`v0.3.0`, `v0.4.0`, `v0.5.0`, `v0.6.0`, `v0.6.1`, `v0.6.2`,
+`v0.7.0` (this release). Each milestone was gated in QEMU before
+the next started.
 
 ## Milestone 1 implementation notes (verified in QEMU)
 
@@ -450,9 +450,47 @@ from ramfs via `exec <path> [args...]` (or `/path` directly).
   animation with the prompt back; all regression suites re-run
   green; every session 0 triple faults / 0 exceptions.
 
+## Milestone 13 (0.7.0) — LunarDream window manager
+
+- PS/2 mouse (`drivers/mouse`): aux device enabled on the 8042,
+  IRQ 12 unmasked (plus the IRQ 2 cascade), 3-byte packet
+  parsing with resync on bit 3, sign-extended dx/dy, clamped
+  coordinates and Left/Right button state.
+- Shared 8042 dispatch: both IRQ 1 and IRQ 12 call one handler
+  that reads a byte and routes it by the status bit (bit 5 =
+  aux). Before this, one device's byte could be stranded behind
+  the other's IRQ, silently losing keystrokes whenever the mouse
+  was active.
+- `gui/canvas`: a full-screen 32-bit back buffer allocated from
+  the heap (flicker-free), with pixel/fill/rect/text primitives
+  and a fast blit to the linear framebuffer (memcpy for 32 bpp,
+  byte writes for 24 bpp).
+- `gui/dream` (LunarDream): Deep Space desktop with a starfield,
+  a Lunar top bar (`LunarDream`, `[TILE]`/`[FLOAT]`, uptime,
+  RAM, launcher buttons for Terminal/Flaner/Notes/Life and
+  `[Exit]`), and a mouse cursor. Auto-tiling (grid layout,
+  Earthshine Cyan active border, Crater Slate inactive) and
+  floating mode (title-bar or Alt+drag, `[x]` close, click to
+  focus with z-order). Keys: `Alt+Enter` spawn terminal,
+  `Alt+Q` close, `Alt+Tab` cycle, `Alt+T` toggle layout,
+  `Alt+Shift+E` exit back to `lunar-sh`. Alt combos arrive as
+  `KEY_ALT_BASE`/`KEY_ALT_SHIFT_BASE` + scancode from the
+  keyboard driver.
+- Apps: embedded **Lunar Terminal** (command output captured via
+  a shell output hook, executed in the Ring-0 shell, full-screen
+  apps blocked inside it), **Flaner Monitor** (CPUID, RAM bar,
+  lpkg counts, uptime), **Lunar Notes** (edits ramfs
+  `/home/dream_notes.txt`, Ctrl+S saves) and **Life Canvas**
+  (Game of Life, space pause/step, r randomize).
+- Gate: launch `dream`, mouse click at the moved coordinates
+  (`dream: click 632 304`), `Alt+T` TILE→FLOAT→TILE, `Alt+Enter`
+  spawn, `Alt+Tab` focus cycle, `Alt+Q` close, title-bar drag
+  forcing FLOAT, `Alt+Shift+E` exit with the prompt and `uname`
+  working afterwards; 0 triple faults / 0 exceptions.
+
 ## Global constraints (all milestones)
 
-- Name/version: `LunarPSD`, kernel `Vezer 0.6.2-vezer`
+- Name/version: `LunarPSD`, kernel `Vezer 0.7.0-vezer`
 - Identity: Lunar theme — Deep Space Void `#07090D` background,
   Regolith Silver `#E2E8F0` text, Crater Slate `#475569`
   borders/muted labels, Earthshine Cyan `#38BDF8` accent and

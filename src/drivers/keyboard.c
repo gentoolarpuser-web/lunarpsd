@@ -1,4 +1,5 @@
 #include "keyboard.h"
+#include "mouse.h"
 #include "../cpu/io.h"
 #include "../cpu/idt.h"
 #include "../cpu/pic.h"
@@ -14,6 +15,7 @@
 #define SCAN_TAB    0x0F
 #define SCAN_ENTER  0x1C
 #define SCAN_CTRL   0x1D
+#define SCAN_ALT    0x38
 #define SCAN_EXT    0xE0
 #define SCAN_EXT_UP    0x48
 #define SCAN_EXT_DOWN  0x50
@@ -66,7 +68,13 @@ static int left_shift;
 static int right_shift;
 static int caps_lock;
 static int ctrl;
+static int alt;
 static int extended;
+
+int keyboard_alt_held(void)
+{
+    return alt;
+}
 
 static void buffer_push(int key)
 {
@@ -100,12 +108,26 @@ int keyboard_trygetkey(int *key)
     return 1;
 }
 
+void ps2_irq_dispatch(void)
+{
+    uint8_t status = inb(KEYBOARD_STATUS);
+    if ((status & 0x01) == 0)
+        return; /* nothing to read */
+    uint8_t data = inb(KEYBOARD_DATA);
+    if (status & 0x20)
+        mouse_handle_byte(data);
+    else
+        keyboard_handle_scancode(data);
+}
+
 static void keyboard_irq_handler(struct interrupt_frame *frame)
 {
     (void)frame;
-    if ((inb(KEYBOARD_STATUS) & 0x01) == 0)
-        return;
-    uint8_t scancode = inb(KEYBOARD_DATA);
+    ps2_irq_dispatch();
+}
+
+void keyboard_handle_scancode(uint8_t scancode)
+{
 
     if (extended) {
         extended = 0;
@@ -142,6 +164,17 @@ static void keyboard_irq_handler(struct interrupt_frame *frame)
             right_shift = 0;
         else if (code == SCAN_CTRL)
             ctrl = 0;
+        else if (code == SCAN_ALT)
+            alt = 0;
+        return;
+    }
+
+    /* Alt combinations become special key codes (unless the key is
+     * itself a modifier). */
+    if (alt && scancode != SCAN_ALT && scancode != SCAN_LSHIFT &&
+        scancode != SCAN_RSHIFT && scancode != SCAN_CTRL) {
+        int shift = left_shift || right_shift;
+        buffer_push((shift ? KEY_ALT_SHIFT_BASE : KEY_ALT_BASE) + scancode);
         return;
     }
 
@@ -157,6 +190,9 @@ static void keyboard_irq_handler(struct interrupt_frame *frame)
         return;
     case SCAN_CTRL:
         ctrl = 1;
+        return;
+    case SCAN_ALT:
+        alt = 1;
         return;
     case SCAN_ENTER:
         buffer_push('\n');

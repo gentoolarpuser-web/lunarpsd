@@ -151,8 +151,8 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     vezer_mb2_magic = (uint32_t)mb2_magic;
 
     serial_init();
-    serial_puts("LunarPSD 0.6.2 (Plain Standing Distro) booting on "
-                "Vezer 0.6.2-vezer\n");
+    serial_puts("LunarPSD 0.7.0 (Plain Standing Distro) booting on "
+                "Vezer 0.7.0-vezer\n");
     serial_puts("mb2 magic = ");
     serial_print_hex64((uint32_t)mb2_magic);
     serial_puts("\nmb2 info  = ");
@@ -184,7 +184,7 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     uint32_t ty = 56;
     tx = fb_draw_string(tx, ty, "LUNARPSD", FB_REGOLITH, FB_DEEP_SPACE, 3);
     (void)tx;
-    fb_draw_string(16, ty + 56, "0.6.2-vezer  x86_64", FB_REGOLITH, FB_DEEP_SPACE, 2);
+    fb_draw_string(16, ty + 56, "0.7.0-vezer  x86_64", FB_REGOLITH, FB_DEEP_SPACE, 2);
     fb_draw_string(16, ty + 92, "plain standing distro  vezer kernel",
                    FB_CRATER, FB_DEEP_SPACE, 1);
 
@@ -234,7 +234,7 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     initrd_load(mb2_info);
     lpkg_init();
     serial_puts("M5 OK: ramfs + initrd ready\n");
-    serial_printf("M11 OK: lpkg 0.6.2 ready (%u packages in REPO.DB)\n",
+    serial_printf("M11 OK: lpkg 0.7.0 ready (%u packages in REPO.DB)\n",
                   (unsigned int)lpkg_repo_count());
     serial_puts("M6 OK: history/cursor keys, edit editor, stat/heapinfo ready\n");
     serial_puts("M7 OK: LunarPSD theme + flaner ready\n");

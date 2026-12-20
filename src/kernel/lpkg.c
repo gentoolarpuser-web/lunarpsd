@@ -12,7 +12,7 @@
 #define MAX_DEPTH 8
 #define NO_DEP 0xFFFFFFFFu
 #define LIST_PAGE 25u
-#define VERSION "0.6.2"
+#define VERSION "0.7.0"
 
 /* Fixed 64-byte REPO.DB record; the DB is sorted by name. */
 struct repo_record {
