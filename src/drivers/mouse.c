@@ -117,15 +117,36 @@ int mouse_consume_dirty(void)
 
 void mouse_init(void)
 {
+    /* Controller setup happens once (at boot, before any user
+     * typing). Re-running it on every `dream` launch could read a
+     * key byte as the 8042 config byte and disable the keyboard. */
+    static int controller_ready;
+    if (controller_ready) {
+        packet_index = 0;
+        mouse_buttons = 0;
+        return;
+    }
+    controller_ready = 1;
+
     /* Enable the auxiliary (mouse) port. */
     mouse_wait(1);
     outb(0x64, 0xA8);
 
-    /* Controller config: aux interrupt on, aux clock enabled. */
+    /* Controller config: aux interrupt on, aux clock enabled.
+     * Drain first: a leftover key byte would otherwise be read as
+     * the config and written back, possibly disabling the keyboard. */
+    while (inb(0x64) & 0x01)
+        (void)inb(0x60);
     mouse_wait(1);
     outb(0x64, 0x20);
     mouse_wait(0);
     uint8_t config = inb(0x60);
+    if (config & 0x80) {
+        /* Not a config byte (a scancode slipped in): keep the known
+         * defaults instead of writing garbage. */
+        serial_printf("mouse: unexpected config byte %x, using default\n", config);
+        config = 0x47; /* int on, translation on, clocks enabled */
+    }
     config |= 0x02;
     config &= (uint8_t)~0x20;
     mouse_wait(1);
