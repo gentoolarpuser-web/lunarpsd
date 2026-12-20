@@ -4,6 +4,7 @@
 #include "../cpu/idt.h"
 #include "../cpu/pic.h"
 #include "../cpu/isr.h"
+#include "serial.h"
 
 #define KEYBOARD_DATA 0x60
 #define KEYBOARD_STATUS 0x64
@@ -110,14 +111,19 @@ int keyboard_trygetkey(int *key)
 
 void ps2_irq_dispatch(void)
 {
-    uint8_t status = inb(KEYBOARD_STATUS);
-    if ((status & 0x01) == 0)
-        return; /* nothing to read */
-    uint8_t data = inb(KEYBOARD_DATA);
-    if (status & 0x20)
-        mouse_handle_byte(data);
-    else
-        keyboard_handle_scancode(data);
+    /* Drain the controller: an IRQ for one device can arrive while the
+     * other device's byte is queued first, and a byte left behind may
+     * never get another IRQ edge. Route every byte by its status bit. */
+    for (int i = 0; i < 32; i++) {
+        uint8_t status = inb(KEYBOARD_STATUS);
+        if ((status & 0x01) == 0)
+            return;
+        uint8_t data = inb(KEYBOARD_DATA);
+        if (status & 0x20)
+            mouse_handle_byte(data);
+        else
+            keyboard_handle_scancode(data);
+    }
 }
 
 static void keyboard_irq_handler(struct interrupt_frame *frame)
