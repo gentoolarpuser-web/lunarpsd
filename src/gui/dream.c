@@ -52,9 +52,10 @@ static int tiling = 1;
 static int exit_requested;
 static struct canvas canvas;
 
-static int prev_left_down;
+static uint8_t prev_btn;
+static int prev_x;
+static int prev_y;
 static int drag_window = -1;
-static int drag_dx, drag_dy;
 
 /* --- top bar buttons --- */
 enum { BTN_LAYOUT, BTN_TERM, BTN_FLANER, BTN_NOTES, BTN_LIFE, BTN_EXIT, BTN_COUNT };
@@ -621,14 +622,14 @@ static int handle_mouse(void)
 {
     struct mouse_state ms;
     mouse_get_state(&ms);
-    /* Button bitmask: bit 0 = Left. A click is a RISING edge only,
-     * so btn == 0 (or a held button) never fires "dream: click". */
-    int left_down = (ms.left & 0x01) != 0;
-    int press = left_down && !prev_left_down;
-    int release = !left_down && prev_left_down;
-    int changed = press || release;
+    /* Edge-triggered buttons: bit 0 = Left, bit 1 = Right. */
+    uint8_t cur_btn = (uint8_t)((ms.left & 1) | ((ms.right & 1) << 1));
+    int left_pressed = (cur_btn & 1) && !(prev_btn & 1);
+    int left_held = (cur_btn & 1) != 0;
+    int left_released = !(cur_btn & 1) && (prev_btn & 1);
+    int changed = left_pressed || left_released;
 
-    if (press) {
+    if (left_pressed) {
         serial_printf("dream: click %d %d\n", ms.x, ms.y);
         if (inside(&top_buttons[BTN_EXIT], ms.x, ms.y)) {
             exit_requested = 1;
@@ -661,28 +662,32 @@ static int handle_mouse(void)
                         serial_printf("dream: layout %s\n", "FLOAT");
                     }
                     drag_window = idx;
-                    drag_dx = ms.x - win->x;
-                    drag_dy = ms.y - win->y;
                 }
                 break;
             }
         }
     }
-    if (release)
+    if (left_released)
         drag_window = -1;
-    if (ms.left && drag_window >= 0 && windows[drag_window].used) {
+    /* While the button is held, drag by the frame delta - never by
+     * re-firing the click path. */
+    if (left_held && drag_window >= 0 && windows[drag_window].used) {
         struct window *win = &windows[drag_window];
-        int old_x = win->x, old_y = win->y;
-        win->x = ms.x - drag_dx;
-        win->y = ms.y - drag_dy;
-        if (win->x < 0) win->x = 0;
-        if (win->y < TOP_BAR_H) win->y = TOP_BAR_H;
-        if (win->x + win->w > (int)canvas.width) win->x = (int)canvas.width - win->w;
-        if (win->y + win->h > (int)canvas.height) win->y = (int)canvas.height - win->h;
-        if (win->x != old_x || win->y != old_y)
+        int dx = ms.x - prev_x;
+        int dy = ms.y - prev_y;
+        if (dx != 0 || dy != 0) {
+            win->x += dx;
+            win->y += dy;
+            if (win->x < 0) win->x = 0;
+            if (win->y < TOP_BAR_H) win->y = TOP_BAR_H;
+            if (win->x + win->w > (int)canvas.width) win->x = (int)canvas.width - win->w;
+            if (win->y + win->h > (int)canvas.height) win->y = (int)canvas.height - win->h;
             changed = 1;
+        }
     }
-    prev_left_down = left_down;
+    prev_btn = cur_btn;
+    prev_x = ms.x;
+    prev_y = ms.y;
     return changed;
 }
 
@@ -868,7 +873,8 @@ void dream_run(void)
     tiling = 1;
     exit_requested = 0;
     drag_window = -1;
-    prev_left_down = 0;
+    prev_btn = 0;
+    prev_x = prev_y = 0;
 
     mouse_init();
     mouse_set_sensitivity(3); /* tiny Wayland deltas -> usable speed */
@@ -888,6 +894,7 @@ void dream_run(void)
             handle_key(key);
             redraw = 1;
         }
+        mouse_poll(); /* absolute pointer, if QEMU exposes VMMouse */
         if (handle_mouse() | mouse_consume_dirty())
             redraw = 1;
         if (animate())

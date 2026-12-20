@@ -25,3 +25,9 @@ int mouse_consume_dirty(void);
 
 /* Pointer speed multiplier (1 = raw). LunarDream sets 3. */
 void mouse_set_sensitivity(int factor);
+
+/* Poll the QEMU/VMware absolute pointer when available; the WM loop
+ * calls this, never the IRQ handler. mouse_vmmouse_active() reports
+ * whether the probe succeeded. */
+void mouse_poll(void);
+int mouse_vmmouse_active(void);
