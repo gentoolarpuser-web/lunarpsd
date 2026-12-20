@@ -142,8 +142,19 @@ static uint64_t put_string(struct process *proc, uint64_t *sp, const char *s)
 static int setup_user_stack(struct process *proc, const char *path,
                             char *const argv[], int argc, uint64_t *rsp_out)
 {
-    const char *envs[] = {"TERM=lunar", "HOME=/home", "PATH=/bin"};
-    const uint32_t env_count = 3;
+    char pwd_env[160];
+    {
+        const char *cwd = shell_cwd_path();
+        const char *prefix = "PWD=";
+        uint32_t n = 0;
+        while (*prefix && n < sizeof(pwd_env) - 1)
+            pwd_env[n++] = *prefix++;
+        while (*cwd && n < sizeof(pwd_env) - 1)
+            pwd_env[n++] = *cwd++;
+        pwd_env[n] = '\0';
+    }
+    const char *envs[] = {"TERM=lunar", "HOME=/home", "PATH=/bin", pwd_env};
+    const uint32_t env_count = 4;
     uint64_t stack_bottom = USER_STACK_TOP - USER_STACK_PAGES * PAGE;
     for (uint32_t i = 0; i < USER_STACK_PAGES; i++) {
         if (uvm_map_alloc(&proc->uvm, stack_bottom + i * PAGE, 1, NULL) != 0)
@@ -169,7 +180,7 @@ static int setup_user_stack(struct process *proc, const char *path,
     argv_ptrs[argv_count++] = put_string(proc, &sp, path);
     for (int i = 0; i < argc && argv_count < MAX_PHDRS; i++)
         argv_ptrs[argv_count++] = put_string(proc, &sp, argv[i]);
-    uint64_t env_ptrs[3];
+    uint64_t env_ptrs[4];
     for (uint32_t i = 0; i < env_count; i++)
         env_ptrs[i] = put_string(proc, &sp, envs[i]);
 

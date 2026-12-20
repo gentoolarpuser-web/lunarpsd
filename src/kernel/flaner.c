@@ -8,6 +8,7 @@
 #include "../mm/pmm.h"
 #include "../mm/heap.h"
 #include "../fs/ramfs.h"
+#include "lpkg.h"
 #include <stddef.h>
 
 #define ART_ROWS 20u
@@ -213,17 +214,26 @@ void flaner_print(void)
     p = append_dec(heap_buf, sizeof(heap_buf), p, heap_total / 1024u);
     append_str(heap_buf, sizeof(heap_buf), p, " KiB");
 
-    /* Telemetry rows 0..12 (rows 1 and 12 are separators). */
-    const char *labels[13] = {
+    char pkg_buf[64];
+    p = 0;
+    p = append_dec(pkg_buf, sizeof(pkg_buf), p, lpkg_installed_count());
+    p = append_str(pkg_buf, sizeof(pkg_buf), p, " (lpkg) / ");
+    p = append_dec(pkg_buf, sizeof(pkg_buf), p, lpkg_repo_count());
+    append_str(pkg_buf, sizeof(pkg_buf), p, " avail");
+
+    /* Telemetry rows 0..13 (rows 1 and 12 are separators). */
+    const char *labels[14] = {
         "", "", "OS: ", "Kernel: ", "Uptime: ", "Shell: ", "Editor: ",
-        "Filesystem: ", "Resolution: ", "CPU: ", "Memory: ", "Heap: ", "",
+        "Filesystem: ", "Resolution: ", "CPU: ", "Memory: ", "Heap: ",
+        "Packages: ", "",
     };
-    const char *values[13] = {
+    const char *values[14] = {
         "user@lunarpsd", "-------------",
-        "LunarPSD 0.5.0 (Plain Standing Distro)",
-        "Vezer 0.5.0-vezer x86_64",
+        "LunarPSD 0.6.0 (Plain Standing Distro)",
+        "Vezer 0.6.0-vezer x86_64",
         uptime_buf, "lunar-sh (built-in)", "edit (modal framebuffer)",
-        fs_buf, res_buf, cpu_buf, mem_buf, heap_buf, "-------------",
+        fs_buf, res_buf, cpu_buf, mem_buf, heap_buf, pkg_buf,
+        "-------------",
     };
 
     /* --- render art + telemetry side by side --- */
@@ -233,7 +243,7 @@ void flaner_print(void)
 
         serial_puts(moon_art[row]);
         serial_puts("  ");
-        if (row < 13) {
+        if (row < 14) {
             uint32_t x = TELE_X;
             if (row == 0) {
                 fb_draw_string(x, y, values[row], FB_EARTHSHINE,

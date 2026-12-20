@@ -151,7 +151,7 @@ pd:
 
     .align 16
 stack_bottom:
-    .skip 16384
+    .skip 65536                   /* 64 KiB: deep call chains (lpkg install recursion, editor) */
     .global stack_top
 stack_top:
 

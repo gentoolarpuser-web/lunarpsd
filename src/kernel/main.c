@@ -15,6 +15,7 @@
 #include "../mm/heap.h"
 #include "../fs/ramfs.h"
 #include "../fs/initrd.h"
+#include "lpkg.h"
 #include "shell.h"
 #include "panic.h"
 #include "string.h"
@@ -150,8 +151,8 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     vezer_mb2_magic = (uint32_t)mb2_magic;
 
     serial_init();
-    serial_puts("LunarPSD 0.5.0 (Plain Standing Distro) booting on "
-                "Vezer 0.5.0-vezer\n");
+    serial_puts("LunarPSD 0.6.0 (Plain Standing Distro) booting on "
+                "Vezer 0.6.0-vezer\n");
     serial_puts("mb2 magic = ");
     serial_print_hex64((uint32_t)mb2_magic);
     serial_puts("\nmb2 info  = ");
@@ -183,7 +184,7 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     uint32_t ty = 56;
     tx = fb_draw_string(tx, ty, "LUNARPSD", FB_REGOLITH, FB_DEEP_SPACE, 3);
     (void)tx;
-    fb_draw_string(16, ty + 56, "0.5.0-vezer  x86_64", FB_REGOLITH, FB_DEEP_SPACE, 2);
+    fb_draw_string(16, ty + 56, "0.6.0-vezer  x86_64", FB_REGOLITH, FB_DEEP_SPACE, 2);
     fb_draw_string(16, ty + 92, "plain standing distro  vezer kernel",
                    FB_CRATER, FB_DEEP_SPACE, 1);
 
@@ -231,7 +232,10 @@ void kmain(uint64_t mb2_info, uint64_t mb2_magic)
     /* M5: in-memory filesystem, unpacked from the GRUB module. */
     ramfs_init();
     initrd_load(mb2_info);
+    lpkg_init();
     serial_puts("M5 OK: ramfs + initrd ready\n");
+    serial_printf("M10 OK: lpkg ready (%u packages in repo)\n",
+                  (unsigned int)lpkg_repo_count());
     serial_puts("M6 OK: history/cursor keys, edit editor, stat/heapinfo ready\n");
     serial_puts("M7 OK: LunarPSD theme + flaner ready\n");
     serial_puts("M9 OK: ring 3 + Linux x86_64 syscall layer ready\n");

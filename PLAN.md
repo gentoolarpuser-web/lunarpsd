@@ -1,14 +1,14 @@
-# LunarPSD 0.5.0 (Vezer 0.5.0-vezer kernel) — Architecture & Milestone Plan
+# LunarPSD 0.6.0 (Vezer 0.6.0-vezer kernel) — Architecture & Milestone Plan
 
 LunarPSD ("Plain Standing Distro") is a minimal 64-bit
 freestanding x86_64 OS running on the Vezer kernel, in C, booted
 via GRUB (Multiboot2) on Arch/Vexel Linux and tested in QEMU.
 
-Status: **LunarPSD 0.5.0 complete — M1–M9 implemented and
-gate-verified** (see M1–M9 notes below). Tags: `v0.1.0`
+Status: **LunarPSD 0.6.0 complete — M1–M10 implemented and
+gate-verified** (see M1–M10 notes below). Tags: `v0.1.0`
 (rollback point), `v0.2.0-m5` (M5 checkpoint), `v0.2.0`,
-`v0.3.0`, `v0.4.0`, `v0.5.0` (this release). Each milestone was
-gated in QEMU before the next started.
+`v0.3.0`, `v0.4.0`, `v0.5.0`, `v0.6.0` (this release). Each
+milestone was gated in QEMU before the next started.
 
 ## Milestone 1 implementation notes (verified in QEMU)
 
@@ -322,9 +322,54 @@ from ramfs via `exec <path> [args...]` (or `/path` directly).
   green. Every run: **0 triple faults, 0 exceptions** in the
   `-d int,cpu_reset` logs.
 
+## Milestone 10 (0.6.0) — lpkg package manager + 118-package repo
+
+- `userland/lunarbox.c`: one freestanding multicall ELF with 116
+  applets (numeric, text, encoding, filesystem, fun), dispatching
+  on `argv[0]` or `lunarbox <applet>`; a hidden `--list` prints the
+  applet names. It defines the mem* symbols GCC may emit calls to
+  even with `-fno-builtin`, and uses only syscalls the kernel
+  serves. Built with `-Os -ffunction-sections -Wl,--gc-sections -s`
+  (~29 KiB).
+- `scripts/gen_repo.py` (run by `make`): derives the package list
+  from `lunarbox --list`, then writes one ustar `.lpkg` per applet
+  (`PKGINFO`, `bin/<name>` = lunarbox, `share/doc/<name>.txt`), the
+  `lunarbox` runtime package and the `lunar-extras` meta package,
+  plus `/var/repo/INDEX` (`name|version|category|depends|description`).
+  Result: 118 packages, initrd 4.8 MiB (< 8 MiB budget).
+- Kernel `fs/tar` (shared ustar reader, `initrd.c` refactored onto
+  it) and `kernel/lpkg`: `list`, `search`, `install` (recursive
+  dependency resolution), `remove` (deletes exactly the files in
+  the per-package manifest), `info`, `installed`. DB in
+  `/var/db/lpkg/installed.db` + `/var/db/lpkg/files/<pkg>.list`.
+  The shell runs installed commands by bare name via `/bin/<cmd>`;
+  `flaner` gained a live `Packages: N (lpkg) / M avail` line.
+- New syscalls for the userland: `sysinfo` (99), `getdents64`
+  (217), `mkdirat` (258), `unlinkat` (263); `openat` now allows
+  read-only opens of directories; `PWD` is passed in the startup
+  environment.
+- Bugs found while gating: `index_foreach` left the newline it
+  temporarily NUL-terminated unrestored when a callback matched
+  early, so later iterations stopped at that point; `find_pkg`
+  compared the name it had pre-filled instead of a found flag, so
+  failed lookups returned a half-empty entry (the DB got
+  `lunarbox||`). Also fixed: the DB append wrote at offset 0,
+  `strncmp_ci` never matched a needle exhausted before the haystack,
+  and the INDEX buffer was undersized. The boot stack was raised
+  to 64 KiB since the nested install path is deep.
+- Gate: `lpkg list` 118/118 (with `[installed]` markers),
+  `search calc` matches, `info grep` metadata + archive size,
+  `install grep` pulling `lunarbox` first, `grep Distro /etc/motd`
+  by bare name, `hello`, `install lunar-extras` resolving
+  banner/moonphase/orbit/cowsay (`already installed` for repeat
+  deps), `remove grep` making it unknown again, `flaner`
+  `Packages: 7 (lpkg) / 118 avail`, heap growing across installs.
+  M5 (27), M6 (19), flaner (15) and life/calc (11) suites all
+  re-ran green. Every session: 0 triple faults / 0 exceptions.
+
 ## Global constraints (all milestones)
 
-- Name/version: `LunarPSD`, kernel `Vezer 0.5.0-vezer`
+- Name/version: `LunarPSD`, kernel `Vezer 0.6.0-vezer`
 - Identity: Lunar theme — Deep Space Void `#07090D` background,
   Regolith Silver `#E2E8F0` text, Crater Slate `#475569`
   borders/muted labels, Earthshine Cyan `#38BDF8` accent and

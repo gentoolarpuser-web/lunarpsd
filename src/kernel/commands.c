@@ -16,6 +16,7 @@
 #include "life.h"
 #include "calc.h"
 #include "process.h"
+#include "lpkg.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -44,6 +45,8 @@ static void print_help(void)
     shell_println("  life                Conway's Game of Life (space/r/q)");
     shell_println("  calc <expr>         integer math (dec/hex, + - * / % ())");
     shell_println("  exec <path> [args]  run a static Linux x86_64 ELF from ramfs");
+    shell_println("  lpkg <cmd>          package manager (list/search/install/...)");
+    shell_println("  <cmd>               run an installed package from /bin");
     shell_println("  peek <hex_addr>     read 64 bits at an address");
     shell_println("  glyph <0-6>         light N of the 6 Glyph segments");
     shell_println("  panic               trigger the panic screen");
@@ -493,30 +496,13 @@ static void do_stat(const char *arg)
     }
 }
 
-static void do_exec(const char *arg)
+static void exec_path_with_args(const char *path, const char *rest)
 {
-    char path[128];
+    static char args_storage[8][64];
     char *argv[8];
     int argc = 0;
-    const char *p = arg;
+    const char *p = rest;
 
-    while (*p == ' ' || *p == '\t')
-        p++;
-    if (*p == '\0') {
-        shell_println("usage: exec <path> [args...]");
-        return;
-    }
-    uint32_t n = 0;
-    while (*p && *p != ' ' && *p != '\t') {
-        if (n >= sizeof(path) - 1) {
-            shell_println("exec: path too long");
-            return;
-        }
-        path[n++] = *p++;
-    }
-    path[n] = '\0';
-
-    static char args_storage[8][64];
     while (*p && argc < 8) {
         while (*p == ' ' || *p == '\t')
             p++;
@@ -544,6 +530,29 @@ static void do_exec(const char *arg)
     shell_print("process exited with code ");
     shell_print_dec((uint64_t)code);
     shell_println("");
+}
+
+static void do_exec(const char *arg)
+{
+    char path[128];
+    const char *p = arg;
+
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (*p == '\0') {
+        shell_println("usage: exec <path> [args...]");
+        return;
+    }
+    uint32_t n = 0;
+    while (*p && *p != ' ' && *p != '\t') {
+        if (n >= sizeof(path) - 1) {
+            shell_println("exec: path too long");
+            return;
+        }
+        path[n++] = *p++;
+    }
+    path[n] = '\0';
+    exec_path_with_args(path, p);
 }
 
 static void do_calc(const char *arg)
@@ -610,7 +619,7 @@ void commands_execute(const char *line)
     } else if (strcmp(cmd, "clear") == 0) {
         shell_clear();
     } else if (strcmp(cmd, "uname") == 0) {
-        shell_println("Vezer 0.5.0-vezer x86_64");
+        shell_println("Vezer 0.6.0-vezer x86_64");
     } else if (strcmp(cmd, "cpuinfo") == 0) {
         print_cpuinfo();
     } else if (strcmp(cmd, "meminfo") == 0) {
@@ -647,6 +656,8 @@ void commands_execute(const char *line)
         flaner_print();
     } else if (strcmp(cmd, "exec") == 0) {
         do_exec(arg);
+    } else if (strcmp(cmd, "lpkg") == 0) {
+        lpkg_execute(arg);
     } else if (strcmp(cmd, "life") == 0) {
         life_run();
     } else if (strcmp(cmd, "calc") == 0) {
@@ -661,6 +672,20 @@ void commands_execute(const char *line)
         struct ramfs_node *node = ramfs_resolve(shell_cwd(), cmd);
         if (node && ramfs_is_file(node)) {
             do_exec(line);
+            return;
+        }
+        /* Installed package: /bin/<cmd> runs by bare name. */
+        char binpath[96];
+        uint32_t pos = 0;
+        const char *prefix = "/bin/";
+        while (*prefix && pos + 1 < sizeof(binpath))
+            binpath[pos++] = *prefix++;
+        for (const char *s = cmd; *s && pos + 1 < sizeof(binpath); s++)
+            binpath[pos++] = *s;
+        binpath[pos] = '\0';
+        node = ramfs_resolve(shell_cwd(), binpath);
+        if (node && ramfs_is_file(node)) {
+            exec_path_with_args(binpath, arg);
             return;
         }
         shell_print("unknown command: ");

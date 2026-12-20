@@ -4,6 +4,8 @@
 #include "../kernel/shell.h"
 #include "../kernel/string.h"
 #include "../fs/ramfs.h"
+#include "../cpu/pit.h"
+#include "../mm/pmm.h"
 #include "../drivers/keyboard.h"
 #include "../drivers/serial.h"
 #include "../mm/heap.h"
@@ -330,6 +332,115 @@ static uint64_t sys_arch_prctl(struct process *proc, uint64_t code,
     return err(EINVAL);
 }
 
+static uint64_t sys_sysinfo(struct process *proc, uint64_t info_ptr)
+{
+    uint8_t info[112];
+    memset(info, 0, sizeof(info));
+    uint64_t uptime = pit_ticks() / 100;
+    memcpy(info + 0, &uptime, 8);                    /* uptime (s) */
+    uint64_t total = pmm_usable_frame_count() * 4096ull;
+    uint64_t free_mem = pmm_free_frame_count() * 4096ull;
+    memcpy(info + 32, &total, 8);                    /* totalram */
+    memcpy(info + 40, &free_mem, 8);                 /* freeram */
+    uint16_t procs = 1;
+    memcpy(info + 80, &procs, 2);                    /* procs */
+    uint32_t mem_unit = 1;
+    memcpy(info + 104, &mem_unit, 4);                /* mem_unit */
+    if (copy_to_user(&proc->uvm, info_ptr, info, sizeof(info)) != 0)
+        return err(EFAULT);
+    return 0;
+}
+
+/* linux_dirent64 layout: ino(8) off(8) reclen(2) type(1) name[] */
+static uint32_t dirent_write(uint8_t *buf, uint32_t pos, uint64_t ino,
+                             uint8_t type, const char *name)
+{
+    uint64_t name_len = strlen(name) + 1;
+    uint16_t reclen = (uint16_t)((19 + name_len + 7) & ~7ull);
+    memcpy(buf + pos, &ino, 8);
+    int64_t off = (int64_t)(pos + reclen);
+    memcpy(buf + pos + 8, &off, 8);
+    memcpy(buf + pos + 16, &reclen, 2);
+    buf[pos + 18] = type;
+    memcpy(buf + pos + 19, name, (size_t)name_len);
+    return reclen;
+}
+
+static uint64_t sys_getdents64(struct process *proc, uint64_t fd,
+                               uint64_t buf, uint64_t count)
+{
+    int f = fd_of(proc, fd);
+    if (f < 0 || !proc->fds[f].node || !ramfs_is_dir(proc->fds[f].node))
+        return err(EBADF);
+    if (count > 2048)
+        count = 2048;
+
+    struct process_fd *entry = &proc->fds[f];
+    uint8_t out[2048];
+    uint32_t pos = 0;
+
+    /* Synthetic "." and ".." entries occupy offsets 0 and 1. */
+    if (entry->offset == 0)
+        pos += dirent_write(out, pos, 1, 4, ".");
+    if (entry->offset <= 1)
+        pos += dirent_write(out, pos, 1, 4, "..");
+
+    uint32_t child_index = entry->offset > 1 ? (uint32_t)(entry->offset - 2) : 0;
+    uint32_t seen = 0;
+    for (struct ramfs_node *child = entry->node->first_child; child;
+         child = child->next_sibling) {
+        if (seen++ < child_index)
+            continue;
+        uint16_t reclen = (uint16_t)((19 + strlen(child->name) + 1 + 7) & ~7ull);
+        if (pos + reclen > count)
+            break;
+        pos += dirent_write(out, pos, (uint64_t)(uintptr_t)child,
+                            ramfs_is_dir(child) ? 4 : 8, child->name);
+        child_index++;
+    }
+    entry->offset = (uint64_t)child_index + 2;
+
+    if (pos > 0 && copy_to_user(&proc->uvm, buf, out, pos) != 0)
+        return err(EFAULT);
+    return pos;
+}
+
+static uint64_t sys_mkdirat(struct process *proc, uint64_t dirfd,
+                            uint64_t pathname, uint64_t mode)
+{
+    (void)dirfd;
+    (void)mode;
+    char path[256];
+    if (copy_cstr_from_user(&proc->uvm, path, pathname, sizeof(path)) != 0)
+        return err(EFAULT);
+    int rc = ramfs_mkdir(proc->cwd, path);
+    if (rc == RAMFS_EEXIST)
+        return err(17); /* EEXIST */
+    if (rc == RAMFS_ENOTDIR)
+        return err(20); /* ENOTDIR */
+    if (rc == RAMFS_ENOENT)
+        return err(ENOENT);
+    return rc == RAMFS_OK ? 0 : err(ENOMEM);
+}
+
+static uint64_t sys_unlinkat(struct process *proc, uint64_t dirfd,
+                             uint64_t pathname, uint64_t flags)
+{
+    (void)dirfd;
+    char path[256];
+    if (copy_cstr_from_user(&proc->uvm, path, pathname, sizeof(path)) != 0)
+        return err(EFAULT);
+    struct ramfs_node *node = ramfs_resolve(proc->cwd, path);
+    if (!node)
+        return err(ENOENT);
+    if (ramfs_is_dir(node) && !(flags & 0x200))
+        return err(EISDIR);
+    int rc = ramfs_delete(proc->cwd, path);
+    if (rc == RAMFS_ENOTEMPTY)
+        return err(39); /* ENOTEMPTY */
+    return rc == RAMFS_OK ? 0 : err(ENOENT);
+}
+
 static uint64_t sys_openat(struct process *proc, uint64_t dirfd,
                            uint64_t pathname, uint64_t flags, uint64_t mode)
 {
@@ -347,7 +458,7 @@ static uint64_t sys_openat(struct process *proc, uint64_t dirfd,
         if (rc != RAMFS_OK)
             return err(rc == RAMFS_ENOMEM ? ENOMEM : ENOENT);
     }
-    if (ramfs_is_dir(node))
+    if (ramfs_is_dir(node) && (flags & (O_WRONLY | O_RDWR)))
         return err(EISDIR);
 
     int slot = -1;
@@ -392,13 +503,17 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2,
     case 16:  return err(ENOTTY);
     case 20:  return sys_writev(proc, a1, a2, a3);
     case 24:  return 0; /* sched_yield */
+    case 99:  return sys_sysinfo(proc, a1);
     case 39:  return 1; /* getpid */
     case 102: case 104: case 107: case 108: case 110: return 0; /* uid/gid/pid */
     case 158: return sys_arch_prctl(proc, a1, a2);
     case 186: return 1; /* gettid */
+    case 217: return sys_getdents64(proc, a1, a2, a3);
     case 218: return 1; /* set_tid_address */
     case 231: user_exit(a1 & 0xFF); /* exit_group: never returns */
     case 257: return sys_openat(proc, a1, a2, a3, a4);
+    case 258: return sys_mkdirat(proc, a1, a2, a3);
+    case 263: return sys_unlinkat(proc, a1, a2, a3);
     case 273: return 0; /* set_robust_list */
     case 302: return 0; /* prlimit64 */
     case 334: return err(ENOSYS); /* rseq: musl falls back cleanly */

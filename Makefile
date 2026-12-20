@@ -13,12 +13,15 @@ INITRD  := initrd.tar
 LUNAR_ISO := lunarpsd.iso
 ROOTFS_FILES := $(shell find rootfs -type f 2>/dev/null | sort)
 
-# Linux x86_64 test binaries (no libc), packed into /bin of the initrd.
-USERLAND_CFLAGS := -O2 -ffreestanding -static -nostdlib -no-pie \
+# Linux x86_64 userland binaries (no libc), packed into /bin of the
+# initrd. Size matters: every lpkg package carries a copy of lunarbox.
+USERLAND_CFLAGS := -Os -ffreestanding -static -nostdlib -no-pie \
                   -fno-stack-protector -fno-builtin \
-                  -fno-asynchronous-unwind-tables
+                  -fno-asynchronous-unwind-tables -ffunction-sections \
+                  -fdata-sections -Wl,--gc-sections -Wl,--build-id=none -s
 USERLAND_SRCS := $(wildcard userland/*.c)
 USERLAND_BINS := $(patsubst userland/%.c,rootfs/bin/%,$(USERLAND_SRCS))
+REPO_INDEX := rootfs/var/repo/INDEX
 
 CFILES  := $(shell find src -name '*.c' | sort)
 HEADERS := $(shell find src -name '*.h' | sort)
@@ -52,7 +55,12 @@ rootfs/bin/%: userland/%.c
 	@mkdir -p rootfs/bin
 	$(CC) $(USERLAND_CFLAGS) -o $@ $<
 
-$(INITRD): $(ROOTFS_FILES) $(USERLAND_BINS)
+# The lpkg repository: INDEX + one .lpkg per lunarbox applet, generated
+# from the built binary so package names always match the toolset.
+$(REPO_INDEX): rootfs/bin/lunarbox scripts/gen_repo.py
+	python3 scripts/gen_repo.py rootfs/bin/lunarbox
+
+$(INITRD): $(ROOTFS_FILES) $(USERLAND_BINS) $(REPO_INDEX)
 	tar --sort=name --owner=0 --group=0 --numeric-owner \
 	    --mtime='@1735689600' -cf $@ -C rootfs .
 
@@ -68,4 +76,5 @@ run: iso
 	qemu-system-x86_64 $(QEMU_FLAGS)
 
 clean:
-	rm -rf build $(ISO) $(INITRD) $(LUNAR_ISO) rootfs/bin
+	rm -rf build $(ISO) $(INITRD) $(LUNAR_ISO) rootfs/bin \
+	       rootfs/var/repo/pkgs rootfs/var/repo/INDEX
